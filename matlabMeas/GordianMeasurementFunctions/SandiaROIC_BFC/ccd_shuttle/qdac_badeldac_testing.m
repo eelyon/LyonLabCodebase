@@ -1,0 +1,6 @@
+rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,numSteps)
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps)
+rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps)
+rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vhigh,numSteps)
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
+rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)

@@ -295,7 +295,7 @@ classdef ccdShuttle < handle
             obj.waitDone();
             v = obj.parkVoltages();
             obj.rampTo(v);
-            obj.say('%s parked: %s', obj.Name, obj.stateString(v));
+            % obj.say('%s parked: %s', obj.Name, obj.stateString(v));
         end
 
         function resetCount(obj)
@@ -775,9 +775,18 @@ classdef ccdShuttle < handle
                     hx = baselDAC.splitList(obj.DAC.rawQuery('ALL V?'));
                     v  = cellfun(@(h) baselDAC.hex2volt(h), hx(obj.Channels));
                 case 'qdac'
-                    resp = query(obj.DAC.client, sprintf('SOUR:VOLT? (@%d,%d,%d)', obj.Channels));
-                    v = str2double(strsplit(strtrim(resp), ','));
-                    if numel(v) ~= 3 || any(isnan(v))
+                    % The QDAC answers a channel-list query in ascending channel
+                    % order, not in the order of the list (see QDACRampVoltage).
+                    % Ask in ascending order and map back to travel order [A B C].
+                    chS  = sort(obj.Channels);
+                    resp = query(obj.DAC.client, sprintf('SOUR:VOLT? (@%d,%d,%d)', chS));
+                    vS   = str2double(strsplit(strtrim(resp), ','));
+                    v    = NaN(1, 3);
+                    if numel(vS) == 3
+                        [~, loc] = ismember(obj.Channels, chS);
+                        v = vS(loc);
+                    end
+                    if any(isnan(v))
                         v = arrayfun(@(ch) str2double(query(obj.DAC.client, ...
                             sprintf('SOUR%d:VOLT?', ch))), obj.Channels);
                     end
@@ -952,31 +961,107 @@ classdef ccdShuttle < handle
         end
 
         function r = baselFinish(obj, pd)
-            % Done when S? = 0 after the nominal duration AND the run has been
-            % seen running (or StatusLatency has passed, for runs too short to
-            % catch): guards against a status flag that lags the START.
-            dac = obj.DAC; g = obj.baselGens{1};
-            seen = false; tMax = pd.T + obj.StatusLatency + 5;
+            %BASELFINISH  Block until an armed Basel AWG run is finished AND its
+            %   gates accept SET commands again.
+            %
+            %   Measured behaviour (LNHR DAC IIa, timing tests 2026-12-02):
+            %   - S?, CD? and M? are refreshed on an internal status tick of
+            %     tau ~ 0.17-0.19 s, not continuously.
+            %   - S? and CD? show the state at the current tick. M? (and the
+            %     write lock that gives error code 5) shows the state at the
+            %     PREVIOUS tick, so it reads DAC early in a run and AWG after it.
+            %   - The gates are released one tick after the tick that first
+            %     shows the run complete: t_e + (1...2)*tau. An explicit
+            %     AWG STOP does not release them any sooner.
+            %   - Right after START, S? = 0 and CD? still holds the previous
+            %     run's count until the first tick.
+            %
+            %   Stage 1  run done:  S? = 0, at or after the nominal duration T,
+            %            and either S? = 1 was seen or T + StatusLatency has
+            %            passed (StatusLatency >= ~0.35 s covers start lag plus
+            %            one tick).
+            %   Stage 2  verify:    CD? = count on all three AWGs.
+            %   Stage 3  released:  ALL M? shows none of the gates in AWG/RMP/---.
+
+            TICK        = 0.19;     % [s] upper estimate of the status tick
+            POLL        = 0.025;    % [s] poll interval; well below one tick
+            RELEASE_MAX = 1.0;      % [s] > 5 ticks before declaring a fault
+
+            dac  = obj.DAC;
+            gens = obj.baselGens;
+            g1   = gens{1};
+
+            % ---- stage 1: run finished ------------------------------------
+            seen = false;
+            tMax = pd.T + obj.StatusLatency + 5;
             while true
                 el = toc(pd.t0);
-                s  = str2double(dac.rawQuery(sprintf('C AWG-%s S?', g)));
+                s  = str2double(dac.rawQuery(sprintf('C AWG-%s S?', g1)));
                 if s == 1
                     seen = true;
-                    pause(max(0.001, pd.T - el));                            % sleep until nominal end
+                    pause(max(POLL, pd.T - el));                % sleep to nominal end
                 elseif el >= pd.T && (seen || el >= pd.T + obj.StatusLatency)
                     break
                 else
-                    pause(min(0.01, max(0.001, pd.T - el)));
+                    pause(min(POLL, max(0.001, pd.T - el)));
                 end
-                if el > tMax, error('ccdShuttle:timeout', 'AWGs still running after %.1f s.', el); end
+                if el > tMax
+                    error('ccdShuttle:timeout', '%s: AWGs still running after %.1f s.', ...
+                        obj.Name, el);
+                end
             end
-            cd = str2double(dac.rawQuery(sprintf('C AWG-%s CD?', g)));      % reset to 0 at START
-            if cd ~= pd.count
+            tDone = toc(pd.t0);
+
+            % A run longer than ~2 ticks must show S? = 1 at least once. If it
+            % didn't, the status was stale throughout and the CD? check below
+            % cannot be trusted. Shorter runs can legitimately go unseen.
+            if ~seen && pd.T > 2*TICK
+                warning('ccdShuttle:notSeen', ...
+                    ['%s: a %.0f ms run was never seen running; S?/CD? may be stale. ' ...
+                     'Increase StatusLatency.'], obj.Name, 1e3*pd.T);
+            end
+
+            % ---- stage 2: every AWG completed the requested cycles --------
+            cd = cellfun(@(g) str2double(dac.rawQuery(sprintf('C AWG-%s CD?', g))), gens);
+            if any(cd ~= pd.count)
                 obj.armed = [];
-                error('ccdShuttle:cycles', 'AWG-%s completed %d cycles, expected %d.', g, cd, pd.count);
+                error('ccdShuttle:cycles', ...
+                    '%s: AWG-%s completed %s cycles, expected %d.', obj.Name, ...
+                    strjoin(gens, '/'), mat2str(cd), pd.count);
             end
-            dac.channelVoltages(obj.Channels) = pd.vStart;                   % cache only, no I/O
-            r = struct('engine', 'basel-awg', 'pixels', pd.d*pd.count, 'elapsed', toc(pd.t0), ...
+
+            % ---- stage 3: gates released for SET commands -----------------
+            tRel = tic;
+            while true
+                m = upper(baselDAC.splitList(dac.rawQuery('ALL M?')));
+                if numel(m) < max(obj.Channels)
+                    error('ccdShuttle:modeQuery', ...
+                        '%s: "ALL M?" returned %d entries, expected %d.', ...
+                        obj.Name, numel(m), max(obj.Channels));
+                end
+                busy = ismember(m(obj.Channels), {'AWG', 'RMP', '---'});
+                if ~any(busy), break; end
+                if toc(tRel) > RELEASE_MAX
+                    obj.armed = [];
+                    error('ccdShuttle:notReleased', ...
+                        '%s: CH %s still in mode %s %.2f s after the run ended.', obj.Name, ...
+                        mat2str(obj.Channels(busy)), strjoin(m(obj.Channels(busy)), '/'), ...
+                        toc(tRel));
+                end
+                pause(POLL);
+            end
+            tReleased = toc(pd.t0);
+
+            % ---- bookkeeping ---------------------------------------------
+            % The registers already hold the start state (= last AWG sample),
+            % so the outputs are unchanged. Update the cache only, no I/O.
+            dac.channelVoltages(obj.Channels) = pd.vStart;
+
+            r = struct('engine',      'basel-awg', ...
+                       'pixels',      pd.d*pd.count, ...
+                       'elapsed',     tReleased, ...   % START -> gates writable
+                       'tDone',       tDone, ...       % START -> run confirmed finished
+                       'releaseWait', tReleased - tDone, ...
                        'seenRunning', seen);
         end
 

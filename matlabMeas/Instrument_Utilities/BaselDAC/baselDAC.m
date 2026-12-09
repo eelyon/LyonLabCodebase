@@ -367,40 +367,152 @@ classdef baselDAC < handle
         % ================================================================
         %  RAMPING
         % ================================================================
-        function baselDACRampVoltage(obj, channels, voltages, numSteps, dwellSec)
-            % BASELDACRAMPVOLTAGE  Software-stepped ramp on any set of channels.
-            %
-            %   Equivalent in spirit to sigDACRampVoltage. Steps are generated
-            %   in MATLAB and pushed as multiple-SET strings, starting from
-            %   the currently cached voltages.
-            %
-            %   channels  - vector of DAC channels
-            %   voltages  - matching vector of target voltages [V]
-            %   numSteps  - number of intermediate steps (default 100)
-            %   dwellSec  - extra pause after each step (default 0)
-            %
-            %   Throughput is limited by the handshake: expect ~1 ms per step
-            %   over Telnet and rather more over RS-232. For a smooth, jitter-
-            %   free ramp on a single channel use baselDACRamp (hardware).
+        % function baselDACRampVoltage(obj, channels, voltages, numSteps, dwellSec)
+        %     % BASELDACRAMPVOLTAGE  Software-stepped ramp on any set of channels.
+        %     %
+        %     %   Equivalent in spirit to sigDACRampVoltage. Steps are generated
+        %     %   in MATLAB and pushed as multiple-SET strings, starting from
+        %     %   the currently cached voltages.
+        %     %
+        %     %   channels  - vector of DAC channels
+        %     %   voltages  - matching vector of target voltages [V]
+        %     %   numSteps  - number of intermediate steps (default 100)
+        %     %   dwellSec  - extra pause after each step (default 0)
+        %     %
+        %     %   Throughput is limited by the handshake: expect ~1 ms per step
+        %     %   over Telnet and more over RS-232. For a smooth, jitter-
+        %     %   free ramp on a single channel use baselDACRamp (hardware).
+        % 
+        %     if nargin < 4 || isempty(numSteps), numSteps = 100; end
+        %     if nargin < 5 || isempty(dwellSec), dwellSec = 0;   end
+        % 
+        %     [channels, voltages] = obj.checkChannelsVoltages(channels, voltages);
+        %     vStart = obj.channelVoltages(channels);
+        % 
+        %     for s = 1:numSteps
+        %         vNow = vStart + (voltages(:).' - vStart) * (s / numSteps);
+        %         cmds = cell(1, numel(channels));
+        %         for i = 1:numel(channels)
+        %             cmds{i} = sprintf('%d %s', channels(i), baselDAC.volt2hex(vNow(i)));
+        %         end
+        %         obj.sendMultipleSet(cmds);
+        %         if dwellSec > 0, pause(dwellSec); end
+        %     end
+        % 
+        %     obj.channelVoltages(channels) = voltages;
+        %     obj.syncBaseWorkspace('channelVoltages');
+        % end
 
-            if nargin < 4 || isempty(numSteps), numSteps = 100; end
-            if nargin < 5 || isempty(dwellSec), dwellSec = 0;   end
-
+        function stats = baselDACRampVoltage(obj, channels, voltages, numSteps, dwellSec, opts)
+            % BASELDACRAMPVOLTAGE  Software-stepped ramp with deadline scheduling.
+            %
+            %   numSteps  number of increments (>= 1). dV = (target - start)/numSteps,
+            %             levels start + k*dV, k = 1 ... numSteps; the first increment
+            %             is applied at once (same convention as QDACRampVoltage).
+            %   dwellSec  PERIOD between level updates [s]. Step k is sent at
+            %             t_k = (k-1)*dwellSec after step 1, so the transfer and
+            %             handshake time are absorbed in the dwell, not added to it.
+            %             Achievable minimum: one step's transfer time (~1 ms +
+            %             N_ch*150 us over Telnet). 0 = as fast as the handshake allows.
+            %
+            %   'HoldLast'    also wait one dwell after the last level, so the call
+            %                 lasts numSteps*dwellSec (like QDACRampVoltage 'Wait').
+            %                 Default true.
+            %   'SpinMargin'  [s] last part of every wait done by busy-waiting on toc
+            %                 instead of pause(). Larger = more robust against pause()
+            %                 oversleeping, more CPU. Default 2e-3; Inf = pure spin.
+            %
+            %   stats  .tSend    [s] send time of each step, relative to step 1
+            %          .tXfer    [s] write -> acknowledgement time of each step
+            %          .period   [s] diff(tSend)
+            %          .nLate    steps whose deadline had already passed
+            arguments
+                obj
+                channels        double
+                voltages        double
+                numSteps        (1,1) double {mustBeInteger, mustBePositive}  = 100
+                dwellSec        (1,1) double {mustBeNonnegative}              = 0
+                opts.HoldLast   (1,1) logical                                 = true
+                opts.SpinMargin (1,1) double {mustBeNonnegative}              = 2e-3
+                opts.Schedule   (1,:) char {mustBeMember(opts.Schedule, {'reanchor','absolute'})} = 'reanchor'
+                opts.WarmUp     (1,1) logical = true
+                opts.LateTol    (1,1) double {mustBeNonnegative} = 50e-6   % [s] lateness not reported
+            end
+        
             [channels, voltages] = obj.checkChannelsVoltages(channels, voltages);
-            vStart = obj.channelVoltages(channels);
-
-            for s = 1:numSteps
-                vNow = vStart + (voltages(:).' - vStart) * (s / numSteps);
-                cmds = cell(1, numel(channels));
-                for i = 1:numel(channels)
-                    cmds{i} = sprintf('%d %s', channels(i), baselDAC.volt2hex(vNow(i)));
-                end
-                obj.sendMultipleSet(cmds);
-                if dwellSec > 0, pause(dwellSec); end
+            nCh    = numel(channels);
+            vStart = obj.channelVoltages(channels);                     % [V] cached start
+        
+            % --- precompute every command string before timing starts ------------
+            frac    = (1:numSteps).' / numSteps;                        % numSteps x 1
+            V       = vStart + frac .* (voltages - vStart);             % numSteps x nCh [V]
+            V       = min(max(V, -obj.VLIM), obj.VLIM);
+            codes   = round((V + obj.VLIM) * obj.LSBperVolt);           % 24-bit DAC codes
+            hexS    = reshape(string(dec2hex(codes.', 6)), nCh, numSteps);
+            stepStr = join(string(channels(:)) + " " + hexS, ";", 1);  % 1 x numSteps
+        
+            useFast = strcmp(obj.connectionType, 'tcpip') || ...
+                      max(strlength(stepStr)) <= obj.MAXSERIALCMD;
+        
+            % --- warm-up: absorb first-call overhead outside the timed loop -------
+            if opts.WarmUp
+                obj.rawQuery(sprintf('%d V?', channels(1)));            % read-only, no output change
             end
 
+            % --- deadline-scheduled send loop -------------------------------------
+            %   'reanchor': after a late step the next deadline is measured from the
+            %               late send -> one long plateau, all others = dwellSec.
+            %   'absolute': deadlines fixed at (k-1)*dwellSec -> total duration exact,
+            %               but plateaus after a stall are shortened while catching up.
+            tSend   = zeros(1, numSteps);                               % [s]
+            tXfer   = zeros(1, numSteps);                               % [s]
+            lateBy  = zeros(1, numSteps);                               % [s] lateness per step
+            tNext   = 0;                                                % [s] next send deadline
+            t0 = tic;
+            for s = 1:numSteps
+                if s > 1
+                    tNext = tNext + dwellSec;
+                    lateBy(s) = toc(t0) - tNext;
+                    if lateBy(s) > 0
+                        if strcmp(opts.Schedule, 'reanchor')
+                            tNext = toc(t0);                            % restart the grid here
+                        end
+                    else
+                        lateBy(s) = 0;
+                        baselDAC.waitUntil(t0, tNext, opts.SpinMargin);
+                    end
+                end
+                tSend(s) = toc(t0);
+                if useFast
+                    obj.fastSet(stepStr(s));
+                else
+                    obj.sendMultipleSet(cellstr(split(stepStr(s), ";")).');   % RS-232 chunking
+                end
+                tXfer(s) = toc(t0) - tSend(s);
+            end
+            if opts.HoldLast && dwellSec > 0
+                baselDAC.waitUntil(t0, tNext + dwellSec, opts.SpinMargin);
+            end
+        
             obj.channelVoltages(channels) = voltages;
             obj.syncBaseWorkspace('channelVoltages');
+        
+            lateSteps = find(lateBy > opts.LateTol);
+            if ~isempty(lateSteps) && dwellSec > 0
+                [worst, iw] = max(lateBy);
+                [xMax,  ix] = max(tXfer);
+                warning('baselDAC:rampLate', ...
+                    ['%d of %d steps sent late (%s schedule); worst by %.3g ms at step %d.\n' ...
+                     '  Transfer time: median %.3g ms, max %.3g ms (step %d), dwell %.3g ms.\n' ...
+                     '  Late steps: %s%s'], ...
+                    numel(lateSteps), numSteps, opts.Schedule, worst*1e3, iw, ...
+                    median(tXfer)*1e3, xMax*1e3, ix, dwellSec*1e3, ...
+                    mat2str(lateSteps(1:min(10, end))), repmat(' ...', 1, numel(lateSteps) > 10));
+            end
+            if nargout > 0
+                stats = struct('tSend', tSend, 'tXfer', tXfer, 'period', diff(tSend), ...
+                               'lateBy', lateBy, 'lateSteps', lateSteps);
+            end
         end
 
         function baselDACRamp(obj, channel, voltage, rampTime, opts)
@@ -876,6 +988,20 @@ classdef baselDAC < handle
             catch
             end
         end
+
+        function fastSet(obj, cmd)
+            % FASTSET  Hot-path write/read: no flush, no verbose echo. Safe
+            %   without flush() because each write is paired with one read.
+            writeline(obj.client, cmd);
+            resp = readline(obj.client);
+            if isempty(resp) || ismissing(resp)
+                error('baselDAC:timeout', 'No response to "%s".', cmd);
+            end
+            r = strtrim(char(resp));
+            if isempty(r) || any(r ~= '0' & r ~= ';')
+                obj.checkErrorCodes(r, char(cmd));
+            end
+        end
     end
 
     % ====================================================================
@@ -947,6 +1073,19 @@ classdef baselDAC < handle
                 case '4', txt = 'mistyped command';
                 case '5', txt = 'writing not allowed (RAMP or AWG running on this channel)';
                 otherwise, txt = 'unrecognised response';
+            end
+        end
+
+        function wasLate = waitUntil(t0, tTarget, spinMargin)
+            % WAITUNTIL  Block until toc(t0) >= tTarget [s]. Coarse pause()
+            %   first, then busy-wait for the last spinMargin seconds.
+            remaining = tTarget - toc(t0);
+            wasLate   = remaining < 0;
+            if wasLate, return; end
+            if remaining > spinMargin
+                pause(remaining - spinMargin);
+            end
+            while toc(t0) < tTarget
             end
         end
     end

@@ -266,19 +266,23 @@ classdef QDAC < handle
 
         function QDACRampVoltage(obj, channels, voltages, numSteps, dwell, opts)
             % QDACRAMPVOLTAGE  Staircase ramp from the present voltage to target.
-            %   QDACRampVoltage(qdac, ch, v)                 100 levels, 1 ms each
+            %   QDACRampVoltage(qdac, ch, v)                 100 steps, 1 ms each
             %   QDACRampVoltage(qdac, ch, v, numSteps, dwell, 'Wait', true)
             %
-            %   numSteps  number of voltage LEVELS including start and target
-            %             (= SOUR:SWE:POIN, >= 2): numSteps - 1 increments.
-            %             0 -> 1 V with numSteps = 5 gives 0, 0.25, ..., 1 V.
-            %             Duration numSteps * dwell.
+            %   numSteps  number of INCREMENTS (>= 1). Step size
+            %                 dV = (target - start) / numSteps
+            %             Levels start + k*dV, k = 1 ... numSteps: the first
+            %             increment is applied at once, the target is the last level.
+            %                 0 -> 1 V, numSteps = 2:  0.5, 1.0 V
+            %                 0 -> 1 V, numSteps = 5:  0.2, 0.4, 0.6, 0.8, 1.0 V
+            %             Duration numSteps * dwell. Same convention as
+            %             baselDACRampVoltage.
+            %             Hardware mapping: SWE:STAR = start + dV, SWE:STOP = target,
+            %             SWE:POIN = numSteps  ->  spacing (STOP-STAR)/(POIN-1) = dV.
             %   dwell     time per level [s], 2e-6 ... 36000, rounded to 1 us
             %   'Wait'    block until all channels have settled at the target
             %   'Timeout' [s] for 'Wait' (default: estimated from the ramp)
-            %   Give numSteps and dwell explicitly when using 'Wait'/'Timeout'
-            %   (an optional positional argument cannot be told apart from a
-            %   name in an arguments block).
+            %   Give numSteps and dwell explicitly when using 'Wait'/'Timeout'.
             %
             %   Channels in FILTer = DC cannot run SWEeps; they are stepped from
             %   MATLAB instead (blocking, step period >= SOFT_RAMP_DWELL).
@@ -286,45 +290,58 @@ classdef QDAC < handle
                 obj
                 channels
                 voltages
-                numSteps    (1,1) double {mustBeInteger} = 100
-                dwell       (1,1) double = 1e-3
-                opts.Wait   (1,1) logical = false
+                numSteps     (1,1) double {mustBeInteger, mustBePositive} = 100
+                dwell        (1,1) double = 1e-3
+                opts.Wait    (1,1) logical = false
                 opts.Timeout (1,1) double = NaN
             end
             [ch, v] = obj.checkChannelsVoltages(channels, voltages);
-            if numSteps < 2 || numSteps > QDAC.MAX_SWEEP_POINTS
-                % POINts = 1 only outputs the STARt value and stops (cmd ref).
-                error('QDAC:badNumSteps', 'numSteps must be 2 ... %d (got %d).', ...
+            if numSteps > QDAC.MAX_SWEEP_POINTS
+                error('QDAC:badNumSteps', 'numSteps must be 1 ... %d (got %d).', ...
                     QDAC.MAX_SWEEP_POINTS, numSteps);
             end
-            numPoints = numSteps;       % SWE:POIN counts levels incl. start
             dwell = QDAC.checkDwell(dwell);
-
-            v0   = QDACGetVoltage(obj, ch);          % the only query before the ramp
+        
+            v0 = QDACGetVoltage(obj, ch);                    % [V], the only query before the ramp
+        
+            % --- one increment = a plain jump (no 1-point STEP sweep) -------------
+            if numSteps == 1
+                QDACSetVoltage(obj, ch, v);                  % FIXed mode; honours slew limit
+                if opts.Wait
+                    [tExpected, tTimeout] = obj.estimateRampTime(ch, v0, v, 0);
+                    if ~isnan(opts.Timeout), tTimeout = opts.Timeout; end
+                    QDACWaitForDC(obj, ch, v, tTimeout, tExpected);
+                end
+                return
+            end
+        
+            dV    = (v - v0) / numSteps;                     % [V] increment per channel
+            vStar = v0 + dV;                                 % [V] first level = SWE:STARt
+        
             isDC = strcmp(obj.channelFilter(ch), 'DC');
             chHW = ch(~isDC);
             if ~isempty(chHW)
                 cl = QDAC.chanList(chHW);
-                b = obj.batch();          % whole configuration = one TCP send
-                obj.writeGrouped('SOUR:SWE:STAR', chHW, v0(~isDC));
+                b = obj.batch();                             % whole configuration = one TCP send
+                obj.writeGrouped('SOUR:SWE:STAR', chHW, vStar(~isDC));
                 obj.writeGrouped('SOUR:SWE:STOP', chHW, v(~isDC));
-                obj.scpiWrite(sprintf('SOUR:SWE:POIN %d,%s', numPoints, cl));
+                obj.scpiWrite(sprintf('SOUR:SWE:POIN %d,%s', numSteps, cl));
                 obj.scpiWrite(sprintf('SOUR:SWE:DWEL %s,%s', QDAC.fmtNum(dwell), cl));
                 obj.scpiWrite(['SOUR:SWE:COUN 1,' cl]);
                 obj.scpiWrite(['SOUR:SWE:GEN STEP,' cl]);
                 obj.startDCSweep(chHW);
-                clear b                               % one send; the sweep starts here
+                clear b                                      % one send; the sweep starts here
             end
             tStart = tic;
             if any(isDC)
-                obj.softwareRamp(ch(isDC), v0(isDC), v(isDC), numPoints - 1, ...
+                % softwareRamp already steps k = 1 ... numSteps
+                obj.softwareRamp(ch(isDC), v0(isDC), v(isDC), numSteps, ...
                     max(dwell, QDAC.SOFT_RAMP_DWELL));
             end
             obj.channelVoltages(ch) = v;
-
+        
             if opts.Wait
-                % Errors are checked once, at the end of the wait.
-                [tExpected, tTimeout] = obj.estimateRampTime(ch, v0, v, numPoints * dwell);
+                [tExpected, tTimeout] = obj.estimateRampTime(ch, v0, v, numSteps * dwell);
                 if ~isnan(opts.Timeout), tTimeout = opts.Timeout; end
                 QDACWaitForDC(obj, ch, v, tTimeout, tExpected - toc(tStart));
             else
@@ -380,12 +397,17 @@ classdef QDAC < handle
         end
 
         function QDACWaitForDC(obj, channels, targets, timeout, expectedTime)
-            % QDACWAITFORDC  Block until sweeps have finished (SWE:NCL? = 0) AND
-            %   the outputs read back within settleTolerance of the targets
-            %   (covers slew-limited transitions that outlast the sweep).
+            % QDACWAITFORDC  Block until (i) every channel that is running a DC
+            %   SWEep has finished (SWE:NCL? = 0) AND (ii) every output reads
+            %   back within settleTolerance of its target.
+            %   Condition (i) is applied ONLY to channels in DC:MODE SWE.
+            %   Channels in FIXed mode (e.g. FILTer = DC, stepped from MATLAB by
+            %   softwareRamp, or set by QDACSetVoltage with a slew limit) never
+            %   run a sweep: their SWE:NCL? keeps the configured, never-executed
+            %   count (typically 1) and must not gate the wait.
             %   Leaves the channels in FIXed mode (bumpless per cmd ref).
             %   expectedTime [s]: remaining ramp time; the first poll is delayed
-            %   by this much so that a normal ramp needs only one poll (2 queries).
+            %   by this much so that a normal ramp needs only one poll.
             arguments
                 obj
                 channels
@@ -395,20 +417,49 @@ classdef QDAC < handle
             end
             [ch, vT] = obj.checkChannelsVoltages(channels, targets);
             t0 = tic;
+
+            % One query: which channels are actually sweeping?
+            dcMode = strtrim(obj.queryList('SOUR:DC:MODE?', ch));   % 1 x N cellstr
+            swept  = strncmpi(dcMode, 'SWE', 3);                    % 1 x N logical
+            chSwe  = ch(swept);
+
             if expectedTime > 1e-3
                 pause(expectedTime);
             end
-            pollInterval = min(0.02, max(1e-3, expectedTime / 20));
+            pollInterval = min(0.02, max(1e-3, expectedTime / 20));   % [s]
+
             while true
-                ncl = obj.queryNum('SOUR:SWE:NCL?', ch);
-                if all(ncl == 0)
+                % Condition (i): sweeps finished (vacuously true if none)
+                if isempty(chSwe)
+                    sweepsDone = true;
+                else
+                    sweepsDone = all(obj.queryNum('SOUR:SWE:NCL?', chSwe) == 0);
+                end
+                % Condition (ii): readback within tolerance
+                if sweepsDone
                     vNow = QDACGetVoltage(obj, ch);
                     if all(abs(vNow - vT) <= obj.settleTolerance), break; end
                 end
+
                 if toc(t0) > timeout
                     obj.checkErrors('QDACWaitForDC (timeout)');   % configuration error?
+                    vNow = QDACGetVoltage(obj, ch);                % [V]
+                    err  = abs(vNow - vT);                         % [V]
+                    ncl  = nan(size(ch));                          % NaN = not sweeping
+                    if ~isempty(chSwe)
+                        ncl(swept) = obj.queryNum('SOUR:SWE:NCL?', chSwe);
+                    end
+                    slew = QDACGetSlewRate(obj, ch);               % [V/s]
+                    bad  = (swept & ncl ~= 0) | (err > obj.settleTolerance);
+                    info = arrayfun(@(k) sprintf( ...
+                        ['  ch %2d: target %+.6f V, readback %+.6f V, |err| %.2e V, ' ...
+                         'mode %s, NCL %g, HW slew %g V/s (cache %g)'], ...
+                        ch(k), vT(k), vNow(k), err(k), dcMode{k}, ncl(k), ...
+                        slew(k), obj.channelSlew(ch(k))), ...
+                        find(bad), 'UniformOutput', false);
                     error('QDAC:waitTimeout', ...
-                        'Channels %s did not settle within %.1f s.', mat2str(ch), timeout);
+                        'Channels %s did not settle within %.2f s:\n%s', ...
+                        mat2str(ch(bad)), timeout, strjoin(info, '\n'));
                 end
                 pause(pollInterval);
             end

@@ -115,7 +115,7 @@ for value = paramVector
     ziDAQ('unsubscribe', '*');
 
 %     sigDACRamp(device,port,value,5,1100);
-    setVal(device_id, port, value); delay(1.1e-3); % 5x RC filter to gate
+    setDACVolts(device_id, port, value); delay(1.1e-3); % 5x RC filter to gate
     delay(settling_time); % delay to get a settled lowpass filter
 
     % Perform a global synchronisation between the device and the data server:
@@ -177,8 +177,8 @@ metadata_struct.filter_order = p.Results.filter_order;
 metadata_struct.demod_rate = ziDAQ('getDouble', ['/' device '/demods/' demod_c '/rate']); % demod_rate;
 metadata_struct.poll_duration = poll_duration_samples;
 % metadata_struct.length = length(sample.x);
-metadata_struct.controlDAC = evalin('base','controlDAC.channelVoltages;');
-metadata_struct.supplyDAC = evalin('base','supplyDAC.channelVoltages;');
+% metadata_struct.controlDAC = evalin('base','controlDAC.channelVoltages;');
+% metadata_struct.supplyDAC = evalin('base','supplyDAC.channelVoltages;');
 subPlotFigureHandle.UserData = metadata_struct;
 
 % Unsubscribe from all paths.

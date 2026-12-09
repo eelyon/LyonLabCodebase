@@ -56,7 +56,7 @@ ziDAQ('setDebugLevel', 0);
 
 % Create a base configuration: Disable all available outputs, awgs,
 % demods, scopes,...
-ziDisableEverything(device);
+% ziDisableEverything(device);
 
 %% Configure the device ready for this experiment
 % Define parameters relevant to this example. Default values specified by the
@@ -86,7 +86,7 @@ scope_in_channel = '0';    % scope input channel
 % Configure the signal inputs
 ziDAQ('setInt', ['/' device '/sigins/' in_channel '/imp50'], 0);
 ziDAQ('setInt', ['/' device '/sigins/' in_channel '/ac'], 1);
-% ziDAQ('setInt',    ['/' device '/sigins/' in_channel '/float'], 1);
+ziDAQ('setInt',    ['/' device '/sigins/' in_channel '/float'], 0);
 ziDAQ('setInt',    ['/' device '/sigins/' in_channel '/diff'], 0);
 ziDAQ('setInt',    ['/' device '/sigins/' in_channel '/autorange'], 1);
 % Perform a global synchronisation between the device and the data server:

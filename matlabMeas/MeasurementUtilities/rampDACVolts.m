@@ -72,13 +72,13 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
     % =================================================================
     if isa(dac, 'baselDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 1e-3; end
+        if isempty(dwellSec), dwellSec = 5e-3; end
         baselDACRampVoltage(dac, channels, voltages, numSteps, dwellSec);
 
     % =================================================================
     elseif isa(dac, 'QDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 1e-3; end
+        if isempty(dwellSec), dwellSec = 5e-3; end
         if dwellSec < QDAC.MIN_DWELL
             error('rampVoltage:qdacDwell', ...
                 ['QDAC sweep dwell must be at least %g s. ' ...
