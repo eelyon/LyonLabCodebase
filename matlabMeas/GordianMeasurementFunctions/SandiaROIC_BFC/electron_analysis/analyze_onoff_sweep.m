@@ -9,7 +9,7 @@
 
 %% ---- Data ---------------------------------------------------------------
 dataDir = 'C:\Users\ee_lyonlab_j409\Documents\GitHub\LyonLabCodebase\matlabMeas\Data\12_08_26\';
-figFile = fullfile(dataDir,'Guard1_1389.fig');           % full path also fine
+figFile = fullfile(dataDir,'Guard1_1389.fig');  
 [~, label] = fileparts(figFile);       % -> 'Guard1_1378', used in titles/printout
 
 [V, X, Y] = loadSweepFig(figFile);     % V in V, X/Y in V_rms
@@ -20,13 +20,13 @@ figFile = fullfile(dataDir,'Guard1_1389.fig');           % full path also fine
 %% ---- Analysis -----------------------------------------------------------
 res = onOffDelta(V, X, Y, ...
     'OnSide', 'high', ...    % 'on' = more positive gate voltage
-    'OnMode', 'auto', ...    % 'auto' | 'peak' | 'plateau' ('auto' = peak if the signal turns back)
+    'OnMode', 'extremum', ... % 'extremum' | 'auto' | 'peak' | 'plateau'
+    'SmoothWidth', 0.2, ...  % V, boxcar used to locate the min/max ('extremum')
+    'WindowWidth', 0.4, ...  % V, raw points averaged around the min/max ('extremum')
     'K',      3, ...         % off-plateau margin, in units of the step width w
     'Label',  label);
 
-% Manual override if the automatic choice is not what you want:
-% res = onOffDelta(V, X, Y, 'Label', label, 'OffRange', [-2.4 -1.8], 'OnRange', [-0.6 -0.4]);
-fprintf('%s: Change in signal = %.3f +- %.3f uV_rms (projected), %.3f +- %.3f uV_rms (step fit)\n', ...
+fprintf('%s: change in signal = %.3f +- %.3f uV_rms (projected), %.3f +- %.3f uV_rms (step fit)\n', ...
     label, 1e6 * res.dV_rms, 1e6 * res.dV_rms_err, 1e6 * res.fit.dZ, 1e6 * res.fit.dZ_err);
 
 hemt = 1;
@@ -45,6 +45,10 @@ function Vrms = Vrms_1e(alpha,cin,g)
     qe = 1.602e-19;
     Vrms = (qe*alpha*g)/(cin*2*sqrt(2));
 end
+
+
+% Manual override if the automatic choice is not what you want:
+% res = onOffDelta(V, X, Y, 'Label', label, 'OffRange', [-2.4 -1.8], 'OnRange', [-0.6 -0.4]);
 
 % Save the figure under the same name, e.g. Guard1_1378_onoff.png (R2020a+):
 % exportgraphics(gcf, [label '_onoff.png'], 'Resolution', 300);

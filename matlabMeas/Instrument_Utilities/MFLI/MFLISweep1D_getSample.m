@@ -9,9 +9,10 @@ function [mag,phase,x,y,onoff] = MFLISweep1D_getSample(sweepType,start,stop,step
 %   docked figure in the Figures window. Name-value options:
 %     'analyze_onoff'  true (default) / false   turn the analysis on/off
 %     'onoff_side'     'high' (default) / 'low' which side of the step is 'on'
-%     'onoff_mode'     'auto' (default) / 'peak' / 'plateau': how the 'on'
-%                      value is taken ('auto' uses the peak if the signal
-%                      turns back after the step, see onOffDelta)
+%     'onoff_mode'     'extremum' (default) / 'auto' / 'peak' / 'plateau':
+%                      how the on and off values are taken ('extremum':
+%                      windows around the min (off side) and max (on side)
+%                      of the smoothed projection, see onOffDelta)
 %   Output onoff.fwd (and onoff.bwd for back-and-forth sweeps) holds the
 %   onOffDelta result, e.g. onoff.fwd.dV_rms; onoff = [] if not run.
 %   Needs onOffDelta.m and projectOnOff.m on the path.
@@ -67,7 +68,7 @@ p.addParameter('demod_rate', 13e3, @isnumeric);
 % On/off analysis for guard sweeps (see header)
 p.addParameter('analyze_onoff', true, @(x) (islogical(x) || isnumeric(x)) && isscalar(x));
 p.addParameter('onoff_side', 'high', @(s) any(strcmpi(char(s), {'high', 'low'})));
-p.addParameter('onoff_mode', 'auto', @(s) any(strcmpi(char(s), {'auto', 'peak', 'plateau'})));
+p.addParameter('onoff_mode', 'extremum', @(s) any(strcmpi(char(s), {'extremum', 'auto', 'peak', 'plateau'})));
 p.parse(varargin{:});
 time_constant = p.Results.time_constant;
 

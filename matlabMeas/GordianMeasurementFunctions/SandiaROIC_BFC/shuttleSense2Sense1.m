@@ -10,8 +10,8 @@ p.parse(varargin{:});
 numSteps = p.Results.numSteps; % rampDACVolts
 vhigh = p.Results.vhigh; % holding voltage
 vlow = p.Results.vlow; % closing voltage
-ccd.VHigh = +3;
-ccd.VLow = -2;
+ccd.VHigh = vhigh;
+ccd.VLow = vlow;
 
 % rampDACVolts(pinout.sense2_l.device,pinout.sense2_l.port,vhigh,numSteps)
 % rampDACVolts(pinout.twiddle2.device,pinout.twiddle2.port,vlow,numSteps)
@@ -31,7 +31,7 @@ ccd.VLow = -2;
 % rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vhigh,numSteps); delay(0.1)
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps); delay(0.1);
 % 
-% ccd.park(); ccd.move(-1); delay(0.2) % 76 pixels
+% ccd.park(); ccd.move(-76); delay(0.1) % 76 pixels
 
 % for j = 1:5
     % rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vhigh,numSteps)
@@ -43,7 +43,7 @@ ccd.VLow = -2;
 % end
 
 rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps); delay(0.1)
-rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vlow,numSteps); delay(0.1)
+rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps); delay(0.1)
 rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,numSteps)
 rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
 rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vhigh,numSteps)
@@ -60,8 +60,8 @@ rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,vhigh,numSteps)
 rampDACVolts(pinout.twiddle1.device,pinout.twiddle1.port,vhigh,numSteps)
 rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,vhigh,numSteps)
 rampDACVolts(pinout.sense1_r.device,pinout.sense1_r.port,vlow,numSteps)
-rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,vlow,numSteps)
 rampDACVolts(pinout.sense1_l.device,pinout.sense1_l.port,vhigh,numSteps,20e-3)
+rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,vlow,numSteps)
 
 % Reset sense1 for measurement
 rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,-2,numSteps)

@@ -4,7 +4,7 @@ function res = onOffDelta(V, X, Y, varargin)
 %in the IQ plane.
 %
 %   res = onOffDelta(V, X, Y)
-%   res = onOffDelta(V, X, Y, 'OnSide', 'high', 'OnMode', 'auto', 'Plot', true)
+%   res = onOffDelta(V, X, Y, 'OnSide', 'high', 'OnMode', 'extremum', 'Plot', true)
 %   res = onOffDelta(V, X, Y, 'OffRange', [-2.4 -1.8], 'OnRange', [-0.6 -0.4])
 %
 %   Inputs
@@ -15,15 +15,24 @@ function res = onOffDelta(V, X, Y, varargin)
 %   Options (name/value)
 %     'OnSide'   'high' (default) : 'on' is the high-gate-voltage side of the step
 %                'low'            : 'on' is the low-gate-voltage side
-%     'OnMode'   how the 'on' value is taken:
-%                'auto'    (default) 'peak' if the signal turns back after the
-%                          step (see 'TurnSigma'), otherwise 'plateau'
-%                'peak'    points around the maximum separation from 'off'
-%                'plateau' all points with |V - V0| > K*w on the 'on' side
-%     'PeakPts'  number of points averaged around the maximum (default 7)
-%     'SmoothPts' moving-average span used to locate the maximum (default 5)
-%     'TurnSigma' turn-back is detected if the far end of the sweep lies more
-%                than TurnSigma standard errors below the peak (default 3)
+%     'OnMode'   how the on and off values are taken:
+%                'extremum' (default) both states from windows around the
+%                          extremes of the smoothed projection: the minimum
+%                          on the off side and the maximum on the on side
+%                'auto'    off: plateau; on: 'peak' if the signal turns back
+%                          after the step (see 'TurnSigma'), else 'plateau'
+%                'peak'    off: plateau; on: points around the maximum
+%                'plateau' off and on: points with |V - V0| > K*w
+%     'SmoothWidth' boxcar (moving-mean) width in V used to locate the
+%                extremes in 'extremum' mode (default 0.2 V)
+%     'WindowWidth' width in V of the window of raw points averaged around
+%                each extreme in 'extremum' mode (default 0.4 V)
+%                Widths are converted to an odd number of points (>= 3) using
+%                the sweep step: 0.1 V step -> 3 and 5 points, 0.05 V -> 5 and 9.
+%     'PeakPts'  points averaged around the maximum, 'auto'/'peak' (default 7)
+%     'SmoothPts' moving-mean span to locate the maximum, 'auto'/'peak' (default 5)
+%     'TurnSigma' 'auto' only: turn-back is detected if the far end of the sweep
+%                lies more than TurnSigma standard errors below the peak (default 3)
 %     'K'        plateau margin in units of the step width w (default 3).
 %                off plateau: V < V0 - K*w (K = 3 -> step < 5 % complete)
 %     'OnRange', 'OffRange'  [Vmin Vmax] to set a state by hand (overrides auto).
@@ -42,27 +51,30 @@ function res = onOffDelta(V, X, Y, varargin)
 %            Z(V) = Z_low + dZ * s(V),   s(V) = 1 / (1 + exp(-(V - V0)/w))
 %        Z_low and dZ enter linearly and are solved in closed form for each
 %        (V0, w) (variable projection); (V0, w) come from a coarse grid
-%        search refined by fminsearch. No toolboxes needed.
-%     2) Off plateau = points with V < V0 - K*w (on the 'off' side).
-%     3) Peak search: project every point on u (off -> on), smooth along V,
-%        take the maximum on the 'on' side of V0 and average PeakPts points
-%        around it; update u from the new on mean and repeat until stable.
-%     4) Turn-back test: mean p of the PeakPts points at the far end of the
-%        sweep vs the peak window. In 'auto' mode a drop of more than
-%        TurnSigma standard errors selects 'peak', otherwise 'plateau'.
-%        In 'peak' mode the step fit is redone on the rising side only
-%        (accepted only if that step is complete before the peak; the peak
-%        is always searched beyond V0 of the whole-sweep fit)
-%        (up to the peak), so V0, w and the off plateau are not biased by
-%        the turn-back; steps 2-3 are then repeated.
-%     5) projectOnOff on the on/off points: delta = mu_on - mu_off,
+%        search refined by fminsearch. No toolboxes needed. V0 splits the
+%        sweep into an off side and an on side; the fit also gives the
+%        starting direction u.
+%     2) 'extremum' mode (default): project every point on u, p = (z - mu_off).u,
+%        smooth p with a boxcar of SmoothWidth, find the minimum on the off
+%        side and the maximum on the on side, and average the raw points in
+%        a window of WindowWidth around each. u is updated from the two
+%        window means and the search repeated until the windows are stable.
+%        Averaging raw points (rather than reading the smoothed extreme)
+%        avoids most of the upward bias of taking the extreme of noisy data.
+%     2') 'auto'/'peak'/'plateau': off plateau V < V0 - K*w; on state from a
+%        plateau or a PeakPts window around the maximum (with a turn-back
+%        test in 'auto'; in 'peak' mode the step fit is redone on the rising
+%        side and accepted only if that step is complete before the peak).
+%     3) projectOnOff on the on/off points: delta = mu_on - mu_off,
 %        dV_rms = |delta|, u = delta/|delta|, p = [X Y]*u.
 %
 %   Main outputs (V_rms)
 %     res.dV_rms, res.dV_rms_err  |mu_on - mu_off| +- std. error
-%     res.onMode                  'peak', 'plateau' or 'manual'
-%     res.turn                    turn-back test: .detected, .drop, .drop_err, .sigma
-%     res.Vpeak                   mean gate voltage of the 'on' points in peak mode
+%     res.onMode                  'extremum', 'peak', 'plateau' or 'manual'
+%     res.Vpeak, res.Vmin         mean gate voltage of the on (max) and off (min)
+%                                 windows ('extremum'; Vpeak also in 'peak')
+%     res.windowPts               [smoothing points, window points] used
+%     res.turn                    turn-back test ('auto'/'peak'): .detected, .drop, .drop_err, .sigma
 %     res.fit.dZ, res.fit.dZ_err  step-fit amplitude (rising side only in peak mode)
 %     res.fitSource               which fit res.fit is ('whole sweep' / 'rising side')
 %     res.fitAll                  step fit of the whole sweep
@@ -79,7 +91,9 @@ function res = onOffDelta(V, X, Y, varargin)
 ip = inputParser;
 ip.FunctionName = 'onOffDelta';
 addParameter(ip, 'OnSide',    'high', @(s) any(strcmpi(char(s), {'high', 'low'})));
-addParameter(ip, 'OnMode',    'auto', @(s) any(strcmpi(char(s), {'auto', 'peak', 'plateau'})));
+addParameter(ip, 'OnMode',    'extremum', @(s) any(strcmpi(char(s), {'extremum', 'auto', 'peak', 'plateau'})));
+addParameter(ip, 'SmoothWidth', 0.2, @(x) isscalar(x) && x > 0);
+addParameter(ip, 'WindowWidth', 0.4, @(x) isscalar(x) && x > 0);
 addParameter(ip, 'PeakPts',    7,     @(x) isscalar(x) && x >= 1);
 addParameter(ip, 'SmoothPts',  5,     @(x) isscalar(x) && x >= 1);
 addParameter(ip, 'TurnSigma',  3,     @(x) isscalar(x) && x > 0);
@@ -111,6 +125,9 @@ assert(N >= 2 * opt.MinPts + 2, 'onOffDelta: too few points (%d) for a step fit.
 if strcmpi(opt.OnSide, 'high'), sgn = +1; else, sgn = -1; end
 t = sgn * V;
 if sgn > 0, ordT = (1:N).'; else, ordT = (N:-1:1).'; end   % indices in ascending t
+dVstep = median(diff(unique(V)));                 % sweep step (V)
+ks = widthToPts(opt.SmoothWidth, dVstep);         % 'extremum': smoothing points
+kw = widthToPts(opt.WindowWidth, dVstep);         % 'extremum': window points
 
 % ---- 1) step fit on the whole sweep ---------------------------------------
 fitAll = fitStep(V, X, Y);
@@ -127,14 +144,16 @@ u0 = u0 / max(norm(u0), realmin);
 % ---- 3) peak search + 4) turn-back test -----------------------------------
 pk = struct('ok', false);
 turn = struct('detected', false, 'drop', NaN, 'drop_err', NaN, 'sigma', NaN);
-if isempty(opt.OnRange) && ~strcmpi(opt.OnMode, 'plateau')
+if isempty(opt.OnRange) && any(strcmpi(opt.OnMode, {'auto', 'peak'}))
     pk = findPeak(X, Y, t, ordT, muOff, u0, sgn * fit.V0, opt);
     if pk.ok
         turn = turnTest(X, Y, ordT, muOff, pk, opt);
     end
 end
 
-if ~isempty(opt.OnRange)
+if strcmpi(opt.OnMode, 'extremum') && ~(~isempty(opt.OnRange) && ~isempty(opt.OffRange))
+    onMode = 'extremum';
+elseif ~isempty(opt.OnRange)
     onMode = 'manual';
 elseif strcmpi(opt.OnMode, 'peak') || (strcmpi(opt.OnMode, 'auto') && turn.detected)
     onMode = 'peak';
@@ -147,6 +166,45 @@ else
 end
 
 switch onMode
+    case 'extremum'
+        % Minimum window on the off side, maximum window on the on side of V0
+        % (whole-sweep fit); a state given by OnRange/OffRange stays manual.
+        t0 = sgn * fitAll.V0;
+        manOn  = ~isempty(opt.OnRange);
+        manOff = ~isempty(opt.OffRange);          % isOff is then already manual
+        if manOn
+            isOn = V >= min(opt.OnRange) & V <= max(opt.OnRange);
+            src.on = 'manual';
+        end
+        u = u0;  ref = muOff;  prevKey = [];  okExt = true;
+        for it = 1:20
+            if manOn,  wOn  = find(isOn);
+            else,      wOn  = extremeWindow(X, Y, t, ordT, ref, u, t0, +1, ks, kw);
+            end
+            if manOff, wOff = find(isOff);
+            else,      wOff = extremeWindow(X, Y, t, ordT, ref, u, t0, -1, ks, kw);
+            end
+            if isempty(wOn) || isempty(wOff), okExt = false; break; end
+            muOnW  = [mean(X(wOn)),  mean(Y(wOn))];
+            muOffW = [mean(X(wOff)), mean(Y(wOff))];
+            d = muOnW - muOffW;
+            if norm(d) == 0, okExt = false; break; end
+            u = d / norm(d);  ref = muOffW;
+            key = [wOn(:); -1; wOff(:)];
+            if isequal(key, prevKey), break; end
+            prevKey = key;
+        end
+        if okExt
+            isOn  = false(N, 1);  isOn(wOn)   = true;
+            isOff = false(N, 1);  isOff(wOff) = true;
+            if ~manOn,  src.on  = sprintf('max window, %d pts', numel(wOn));  end
+            if ~manOff, src.off = sprintf('min window, %d pts', numel(wOff)); end
+        else
+            warning('onOffDelta:noExtremum', 'Extremum search failed; using plateau mode.');
+            onMode = 'plateau';
+            if ~manOn, [isOn, src.on] = onPlateau(V, t, ordT, fit, sgn, opt); end
+        end
+
     case 'manual'
         isOn = V >= min(opt.OnRange) & V <= max(opt.OnRange);
         src.on = 'manual';
@@ -214,7 +272,10 @@ res.dV_rms_err = pr.dV_rms_err;
 res.onMode     = onMode;
 res.turn       = turn;
 res.Vpeak      = NaN;
-if strcmp(onMode, 'peak'), res.Vpeak = mean(V(isOn)); end
+res.Vmin       = NaN;
+if any(strcmp(onMode, {'peak', 'extremum'})), res.Vpeak = mean(V(isOn)); end
+if strcmp(onMode, 'extremum'), res.Vmin = mean(V(isOff)); end
+res.windowPts  = [ks, kw];
 res.delta      = pr.delta;
 res.u          = u;
 res.phi_deg    = pr.phi_deg;
@@ -227,7 +288,7 @@ res.fitAll     = fitAll;
 res.fitSource  = fitSource;
 res.V = V;  res.X = X;  res.Y = Y;
 res.p = p;  res.q = q;
-res.pSmooth    = movmean(p, opt.SmoothPts);
+if strcmp(onMode, 'extremum'), res.pSmooth = movmean(p, ks); else, res.pSmooth = movmean(p, opt.SmoothPts); end
 res.isOn = isOn;  res.isOff = isOff;
 res.onVrange  = [min(V(isOn)),  max(V(isOn))];
 res.offVrange = [min(V(isOff)), max(V(isOff))];
@@ -245,7 +306,11 @@ if opt.Verbose
         fprintf('turn-back after peak    = %.4f +- %.4f uV_rms (%.1f sigma) -> %s\n', ...
             1e6 * turn.drop, 1e6 * turn.drop_err, turn.sigma, yesno(turn.detected));
     end
-    fprintf('on-state mode           = %s\n', onMode);
+    fprintf('mode                    = %s\n', onMode);
+    if strcmp(onMode, 'extremum')
+        fprintf('smoothing / window      = %d pts (%.2f V) / %d pts (%.2f V), sweep step %.3f V\n', ...
+            ks, (ks - 1) * dVstep, kw, (kw - 1) * dVstep, dVstep);
+    end
     fprintf('off points [%s]: V in [%+.3f, %+.3f] V, N = %d\n', src.off, res.offVrange, nnz(isOff));
     fprintf('on  points [%s]: V in [%+.3f, %+.3f] V, N = %d\n', src.on,  res.onVrange,  nnz(isOn));
     fprintf('mu_off (X,Y)            = (%+.4f, %+.4f) uV_rms\n', 1e6 * pr.muOff);
@@ -266,6 +331,33 @@ end
 end
 
 % =========================================================================
+function win = extremeWindow(X, Y, t, ordT, ref, u, t0, side, ks, kw)
+% Window of kw points around the extreme of the boxcar-smoothed projection:
+% maximum on the on side (side = +1, t > t0), minimum on the off side
+% (side = -1, t <= t0). The window is clipped to its own side of t0.
+N = numel(X);
+nBelow = nnz(t <= t0);
+if side > 0, candPos = (nBelow + 1):N; else, candPos = 1:nBelow; end
+win = [];
+if numel(candPos) < 2, return; end
+p  = (X - ref(1)) * u(1) + (Y - ref(2)) * u(2);
+ps = movmean(p(ordT), ks);                       % boxcar along t
+[~, k] = max(side * ps(candPos));
+k  = candPos(k);
+h  = floor(kw / 2);
+lo = max(candPos(1), k - h);
+hi = min(candPos(end), k + h);
+win = sort(ordT(lo:hi));
+end
+
+% -------------------------------------------------------------------------
+function k = widthToPts(width, dVstep)
+% Width in volts -> odd number of points (>= 3).
+k = max(3, round(width / dVstep) + 1);
+if mod(k, 2) == 0, k = k + 1; end
+end
+
+% -------------------------------------------------------------------------
 function [isOff, src] = offPlateau(V, t, ordT, fit, sgn, opt)
 % Off plateau: far from the step centre on the 'off' side (small t).
 N = numel(V);
@@ -466,7 +558,16 @@ qf = (Xf - muOff(1)) * v(1) + (Yf - muOff(2)) * v(2);
 
 cOn = [0.85 0.10 0.10];  cOff = [0.10 0.25 0.85];  cMid = [0.60 0.60 0.60];
 cX  = [0.00 0.45 0.74];  cY   = [0.85 0.33 0.10];
-if isPeak, onName = 'on (peak)'; else, onName = 'on'; end
+isExt = strcmp(res.onMode, 'extremum');
+offName = 'off';
+if isPeak
+    onName = 'on (peak)';
+elseif isExt
+    onName = 'on (max window)';
+    if ~strcmp(res.plateauSource.off, 'manual'), offName = 'off (min window)'; end
+else
+    onName = 'on';
+end
 if strcmp(res.fitSource, 'rising side')
     fitName = 'step fit (rising side)';
 else
@@ -490,7 +591,7 @@ h5 = quiver(muOff(1) * sc, muOff(2) * sc, res.delta(1) * sc, res.delta(2) * sc, 
     'k', 'LineWidth', 2, 'MaxHeadSize', 0.4);
 axis equal;
 xlabel('X (\muV_{rms})'); ylabel('Y (\muV_{rms})');
-safeLegend({h1, h2, h3, h4, h5}, {'other', 'off', onName, fitName, '\Delta (off\rightarrowon)'});
+safeLegend({h1, h2, h3, h4, h5}, {'other', offName, onName, fitName, '\Delta (off\rightarrowon)'});
 title(sprintf('IQ plane:  |\\DeltaV| = %.3f \\pm %.3f \\muV_{rms}', ...
     res.dV_rms * sc, res.dV_rms_err * sc));
 
@@ -501,7 +602,8 @@ h2 = plot(Vf, Xf * sc, '-', 'Color', cX, 'LineWidth', 1.2);
 h3 = plot(V, Y * sc, 's', 'Color', cY);
 h4 = plot(Vf, Yf * sc, '-', 'Color', cY, 'LineWidth', 1.2);
 xline(fit.V0, 'k--', 'V_0');
-if isPeak, xline(res.Vpeak, ':', 'V_{peak}', 'Color', cOn, 'LineWidth', 1.2); end
+if isfinite(res.Vpeak), xline(res.Vpeak, ':', 'V_{max}', 'Color', cOn, 'LineWidth', 1.2); end
+if isfinite(res.Vmin),  xline(res.Vmin,  ':', 'V_{min}', 'Color', cOff, 'LineWidth', 1.2); end
 xlabel('Gate voltage (V)'); ylabel('Signal (\muV_{rms})');
 safeLegend({h1, h2, h3, h4}, {'X', 'X fit', 'Y', 'Y fit'});
 title(sprintf('%s:  V_0 = %.3f V,  w = %.3f V,  |\\DeltaZ| = %.3f \\muV_{rms}', ...
@@ -517,7 +619,7 @@ h5 = plot(V, res.pSmooth * sc, '-', 'Color', [0.55 0.55 0.55], 'LineWidth', 1);
 yline(0, ':', '\mu_{off}', 'Color', cOff, 'LineWidth', 1.5);
 yline(res.dV_rms * sc, ':', '\mu_{on}', 'Color', cOn, 'LineWidth', 1.5);
 xlabel('Gate voltage (V)'); ylabel('Projected signal p (\muV_{rms})');
-safeLegend({h1, h2, h3, h4, h5}, {'other', 'off', onName, fitName, 'smoothed'});
+safeLegend({h1, h2, h3, h4, h5}, {'other', offName, onName, fitName, 'smoothed'});
 if isfinite(res.turn.drop)
     turnStr = sprintf(',  turn-back %.1f\\sigma', res.turn.sigma);
 else

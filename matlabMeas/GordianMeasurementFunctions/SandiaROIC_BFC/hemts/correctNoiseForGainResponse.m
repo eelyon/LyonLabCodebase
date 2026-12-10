@@ -35,11 +35,11 @@
 % clear; clc;
 
 %% ===================== USER CONFIGURATION ===============================
-dataDir = 'C:\Users\ee_lyonlab_j409\Documents\GitHub\LyonLabCodebase\matlabMeas\Data\12_08_26\';
-cfg.noiseFig   = fullfile(dataDir, 'SpectralDensity_1360.fig');  % ASD figure, already / G0
-cfg.sweepFig   = fullfile(dataDir, 'MFLIFreqSweep_1358.fig');    % MFLI amplitude/phase sweep
+dataDir = 'C:\Users\ee_lyonlab_j409\Documents\GitHub\LyonLabCodebase\matlabMeas\Data\12_09_26\';
+cfg.noiseFig   = fullfile(dataDir, 'SpectralDensity_1423.fig');  % ASD figure, already / G0
+cfg.sweepFig   = fullfile(dataDir, 'MFLIFreqSweep_1421.fig');    % MFLI amplitude/phase sweep
 
-cfg.G0         = 19;   % scalar gain already divided out of the ASD [V/V]
+cfg.G0         = 19.15;   % scalar gain already divided out of the ASD [V/V]
 cfg.f_ref      = [];     % [Hz] frequency at which G0 was measured.
                          %   []  -> use the peak of the sweep amplitude
 cfg.V_drive_pp = [];     % [Vpp] OPTIONAL drive amplitude at the amp input.
@@ -47,7 +47,7 @@ cfg.V_drive_pp = [];     % [Vpp] OPTIONAL drive amplitude at the amp input.
                          %   (h = G_abs/G0) and cfg.f_ref is ignored.
 
 cfg.fBinMin    = 1e3;    % [Hz] lower edge of the log-spaced display bins
-cfg.nBins      = 200;    % number of log-spaced display bins
+cfg.nBins      = 1000;    % number of log-spaced display bins
 cfg.intBand    = [1e4 Inf];  % [Hz] band for integrated rms noise
                              %   (clipped to where the correction exists)
 cfg.saveResults = true;
