@@ -2,7 +2,7 @@ function setGatesExperiment(pinout, varargin)
 %setMeasGates Set all bias voltages for measuremend1_event of electrons.
 p = inputParser;
 isnonneg = @(x) isnumeric(x) && isscalar(x) && (x > 0);
-p.addParameter('numSteps', 2, isnonneg);
+p.addParameter('numSteps', 10, isnonneg);
 p.addParameter('vlow', -1, @(x) isnumeric(x) && isscalar(x) && (x < 0));
 p.addParameter('vtm', -2, @(x) isnumeric(x) && isscalar(x) && (x < 0));
 p.parse(varargin{:});

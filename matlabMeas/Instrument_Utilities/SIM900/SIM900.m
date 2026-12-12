@@ -10,6 +10,11 @@ classdef SIM900
     %      1 mV resolution (num2str uses ~5 significant digits, which is
     %      range-dependent).
     %   3. Hard +/-20 V range check and NaN check on the read-back setpoint.
+    %   4. connect/disconnectSIM900Port record the connected slot in
+    %      SIM900.portLock(comPort), so SIM928MonitorGUI never sends commands
+    %      while a script is inside a CONN ... XYZ sequence.
+    %   5. querySIM900State: setpoint + output + battery state in one CONN cycle.
+    %   6. querySIM900BatteryID: battery-pack EEPROM (cycles, serial, date).
 
     properties (Constant)
         V_RES = 1e-3;   % SIM928 setpoint resolution [V]
@@ -91,11 +96,58 @@ classdef SIM900
         end
 
         function [] = connectSIM900Port(SIM900,port)
+            SIM900.portLock(SIM900.comPort, port);      % mark: mainframe is in pass-through to 'port'
             fprintf(SIM900.client, ['CONN ' num2str(port) ',"XYZ"']);
         end
 
         function [] = disconnectSIM900Port(SIM900)
             sendCommand(SIM900.client,'XYZ');   % escape string defined in CONN
+            SIM900.portLock(SIM900.comPort, 0);         % back to the mainframe command set
+        end
+
+        function st = querySIM900State(SIM900, port)
+            % Setpoint, output state and battery state of the SIM928 in 'port',
+            % read in ONE CONN ... XYZ cycle. Never errors on a bad reply:
+            % unknown fields come back as NaN / "?".
+            %   st.voltage : programmed setpoint [V] (VOLT?) - not a measurement
+            %   st.output  : 1 = output on, 0 = off, NaN = unknown      (EXON?)
+            %   st.battery : [a b] 1 = ON (driving output), 2 = CHARGE, 3 = READY
+            %   st.A, st.B : "ON" | "CHARGE" | "READY" | "?"
+            %   st.service : 1 = 'service batteries' lit, 0 = not lit, NaN = unknown
+            connectSIM900Port(SIM900, port);
+            esc  = onCleanup(@() disconnectSIM900Port(SIM900));   % escape even on error
+            rawV = query(SIM900.client, 'VOLT?');
+            rawE = query(SIM900.client, 'EXON?');
+            rawB = query(SIM900.client, 'BATS?');
+            clear esc                                              % disconnect now
+
+            st.port    = port;
+            st.voltage = str2double(rawV);
+
+            % EXON? returns 1/0 (TOKN OFF, default) or ON/OFF (TOKN ON)
+            e = upper(strtrim(char(rawE)));
+            st.output = NaN;
+            if any(strcmp(e, {'1', 'ON'})),      st.output = 1;
+            elseif any(strcmp(e, {'0', 'OFF'})), st.output = 0;
+            end
+
+            labels     = ["ON", "CHARGE", "READY"];
+            st.battery = [NaN NaN];
+            st.A       = "?";
+            st.B       = "?";
+            st.service = NaN;
+            parts = strtrim(strsplit(strtrim(char(rawB)), ','));
+            if numel(parts) == 3
+                a = SIM900.batteryCode(parts{1});
+                b = SIM900.batteryCode(parts{2});
+                if ~isnan(a), st.A = labels(a); end
+                if ~isnan(b), st.B = labels(b); end
+                st.battery = [a b];
+                s = upper(parts{3});
+                if any(strcmp(s, {'1', 'ON'})),      st.service = 1;
+                elseif any(strcmp(s, {'0', 'OFF'})), st.service = 0;
+                end
+            end
         end
 
         function [] = setOutputSIM900Port(SIM900,port,onOff)
@@ -128,6 +180,32 @@ classdef SIM900
             state.A       = labels(v(1));
             state.B       = labels(v(2));
             state.service = logical(v(3));
+        end
+
+        function id = querySIM900BatteryID(SIM900, port)
+            % Read the identification EEPROM of the battery pack in the SIM928 in 'port'.
+            % The 'service batteries' indicator is derived from these data
+            % (charge cycles used vs. rated design life), not from a user flag.
+            %   id.PNUM    : pack part number            (BIDN? PNUM)
+            %   id.SERIAL  : pack serial number          (BIDN? SERIAL)
+            %   id.MAXCY   : design life [charge cycles] (BIDN? MAXCY)
+            %   id.CYCLES  : cycles used, most-used cell (BIDN? CYCLES)
+            %   id.PDATE   : production date YYYY-MM-DD  (BIDN? PDATE)
+            %   id.lifeUsed: CYCLES/MAXCY (dimensionless)
+            %   id.service : service-batteries flag, 3rd field of BATS?
+            keys = {'PNUM','SERIAL','MAXCY','CYCLES','PDATE'};
+            connectSIM900Port(SIM900, port);
+            for k = 1:numel(keys)
+                id.(keys{k}) = strtrim(query(SIM900.client, ['BIDN? ' keys{k}]));
+            end
+            disconnectSIM900Port(SIM900);
+
+            id.MAXCY    = str2double(id.MAXCY);
+            id.CYCLES   = str2double(id.CYCLES);
+            id.lifeUsed = id.CYCLES / id.MAXCY;
+            st          = querySIM900Battery(SIM900, port);
+            id.service  = st.service;
+            id.port     = port;
         end
 
         function switched = overrideSIM900Battery(SIM900, port, waitTime)
@@ -171,6 +249,39 @@ classdef SIM900
 
     end
     
+
+    methods (Static)
+        function p = portLock(comPort, port)
+            % PORTLOCK  Slot the SIM900 on 'comPort' is connected to (0 = none).
+            %   SIM900.portLock(comPort)        query
+            %   SIM900.portLock(comPort, port)  set (called by connect/disconnect)
+            % Shared by every copy of the (value-class) driver object, so a
+            % monitor GUI can see that a script is in the middle of a
+            % CONN ... XYZ sequence (e.g. inside the pause() of a ramp) and
+            % keep off the serial line.
+            persistent lock
+            if isempty(lock)
+                lock = containers.Map('KeyType', 'char', 'ValueType', 'double');
+            end
+            key = char(comPort);
+            if nargin > 1
+                lock(key) = port;
+            end
+            if isKey(lock, key), p = lock(key); else, p = 0; end
+        end
+    end
+
+    methods (Static, Access = private)
+        function n = batteryCode(tok)
+            % BATS? field -> 1 (ON) | 2 (CHARGE) | 3 (READY) | NaN
+            n = str2double(tok);
+            if isnan(n)
+                n = find(strcmpi(tok, {'ON', 'CHARGE', 'READY'}), 1);
+                if isempty(n), n = NaN; end
+            end
+            if ~ismember(n, 1:3), n = NaN; end
+        end
+    end
 
     methods (Access = private)
         function checkRange(SIM900, voltage)

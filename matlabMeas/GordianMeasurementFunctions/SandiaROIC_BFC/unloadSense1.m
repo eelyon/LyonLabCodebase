@@ -42,22 +42,22 @@ rampDACVolts(pinout.d3.device,pinout.d3.port,vhigh,numSteps) % open 3rd door
 rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vlow,numSteps) % close ccd1
 rampDACVolts(pinout.d2.device,pinout.d2.port,vhigh,numSteps) % open 2nd door
 rampDACVolts(pinout.d3.device,pinout.d3.port,vlow,numSteps) % close 3rd door
-% rampDACVolts(pinout.d1_1.device,pinout.d1_1.port,vhigh,numSteps) % open 1st door
-% rampDACVolts(pinout.d2.device,pinout.d2.port,vlow,numSteps) % close 2nd door
-% rampDACVolts(pinout.d1_1.device,pinout.d1_1.port,vlow,numSteps) % close 1st door
+rampDACVolts(pinout.d1_1.device,pinout.d1_1.port,vhigh,numSteps) % open 1st door
+rampDACVolts(pinout.d2.device,pinout.d2.port,vlow-1,numSteps) % close 2nd door
+rampDACVolts(pinout.d1_1.device,pinout.d1_1.port,vlow-1,numSteps) % close 1st door
 
 % Reset Sense1
 rampDACVolts(pinout.sense1_l.device,pinout.sense1_l.port,0,numSteps,20e-3)
 rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,numSteps)
 rampDACVolts(pinout.twiddle1.device,pinout.twiddle1.port,0,numSteps)
-rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,-2,numSteps)
-rampDACVolts(pinout.d5.device,pinout.d5.port,-2,numSteps)
+rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,-1,numSteps)
+rampDACVolts(pinout.d5.device,pinout.d5.port,-1,numSteps)
 
 % % Move electrons back from cut off channels parallel to sense1
 % rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vhigh,numSteps) % open ccd1
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,numSteps) % close door
 % rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vlow,numSteps)
-% rampDACVolts(pinout.d5.device,pinout.d5.port,vhigh,numSteps,pinout.d5.dwell) % open door
+% rampDACVolts(pinout.d5.device,pinout.d5.port,vhigh,numSteps) % open door
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps) % close door
-% rampDACVolts(pinout.d5.device,pinout.d5.port,-2,numSteps,pinout.d5.dwell)
+% rampDACVolts(pinout.d5.device,pinout.d5.port,-1,numSteps)
 end

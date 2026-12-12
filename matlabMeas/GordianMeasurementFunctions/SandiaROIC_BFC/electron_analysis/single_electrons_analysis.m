@@ -1,4 +1,4 @@
-alpha = 0.503;
+alpha = 0.511;
 % cin = 4e-12;
 % g = 28.1*0.89;
 nsd1 = 1.75e-9*g1; % noise spectral density at optimal operation

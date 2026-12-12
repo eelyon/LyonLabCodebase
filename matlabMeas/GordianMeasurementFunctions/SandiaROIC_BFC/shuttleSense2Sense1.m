@@ -27,20 +27,20 @@ ccd.VLow = vlow;
 % rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps)
 % rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vlow,numSteps)
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,numSteps)
-% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
+% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow-1,numSteps)
 % rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vhigh,numSteps); delay(0.1)
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps); delay(0.1);
-% 
-% ccd.park(); ccd.move(-76); delay(0.1) % 76 pixels
 
-% for j = 1:5
-    % rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vhigh,numSteps)
-    % rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)
-    % rampDACVolts(pinout.phi_v_3.device,pinout.phi_v_3.port,vhigh,numSteps)
-    % rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vlow,numSteps)
-    % rampDACVolts(pinout.phi_v_2.device, pinout.phi_v_2.port,vhigh,numSteps)
-    % rampDACVolts(pinout.phi_v_3.device, pinout.phi_v_3.port,vlow,numSteps)
-% end
+% ccd.park(); ccd.move(-5); delay(0.1) % 76 pixels
+
+for j = 1:5
+    rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vhigh,numSteps)
+    rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)
+    rampDACVolts(pinout.phi_v_3.device,pinout.phi_v_3.port,vhigh,numSteps)
+    rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vlow,numSteps)
+    rampDACVolts(pinout.phi_v_2.device, pinout.phi_v_2.port,vhigh,numSteps)
+    rampDACVolts(pinout.phi_v_3.device, pinout.phi_v_3.port,vlow,numSteps)
+end
 
 rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps); delay(0.1)
 rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps); delay(0.1)
@@ -71,8 +71,8 @@ rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,numSteps)
 rampDACVolts(pinout.twiddle1.device,pinout.twiddle1.port,0,numSteps)
 
 % % Reset sense2 for measurement
-% rampDACVolts(pinout.guard2_r.device,pinout.guard2_r.port,-2,numSteps)
-% rampDACVolts(pinout.d7.device,pinout.d7.port,-2,numSteps)
+% rampDACVolts(pinout.guard2_r.device,pinout.guard2_r.port,-1,numSteps)
+% rampDACVolts(pinout.d7.device,pinout.d7.port,-1,numSteps)
 % rampDACVolts(pinout.sense2_l.device,pinout.sense2_l.port,0,numSteps)
 % rampDACVolts(pinout.guard2_l.device,pinout.guard2_l.port,0,numSteps)
 % rampDACVolts(pinout.twiddle2.device,pinout.twiddle2.port,0,numSteps)

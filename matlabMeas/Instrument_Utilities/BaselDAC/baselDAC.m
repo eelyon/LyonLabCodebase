@@ -851,7 +851,7 @@ classdef baselDAC < handle
             if obj.verbose, fprintf('>> %s\n', cmd); end
             writeline(obj.client, cmd);
             resp = readline(obj.client);
-            if ismissing(resp) || strlength(resp) == 0
+            if isempty(resp) || any(ismissing(resp)) || strlength(resp) == 0
                 error('baselDAC:timeout', ...
                     'No response to "%s". Check baud rate / cabling / terminators.', cmd);
             end

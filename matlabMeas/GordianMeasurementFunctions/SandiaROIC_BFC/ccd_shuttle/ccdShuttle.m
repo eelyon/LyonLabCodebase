@@ -778,12 +778,18 @@ classdef ccdShuttle < handle
                     hx = baselDAC.splitList(obj.DAC.rawQuery('ALL V?'));
                     v  = cellfun(@(h) baselDAC.hex2volt(h), hx(obj.Channels));
                 case 'qdac'
-                    resp = query(obj.DAC.client, sprintf('SOUR:VOLT? (@%d,%d,%d)', obj.Channels));
-                    v = str2double(strsplit(strtrim(resp), ','));
-                    if numel(v) ~= 3 || any(isnan(v))
-                        v = arrayfun(@(ch) str2double(query(obj.DAC.client, ...
-                            sprintf('SOUR%d:VOLT?', ch))), obj.Channels);
-                    end
+                    % QDACGetVoltage sends a sorted channel list and maps the
+                    % reply back to the caller's order (QDAC.queryList).
+                    % A raw 'SOUR:VOLT? (@18,17,19)' comes back in ascending
+                    % channel order, which swaps the roles.
+                    v = QDACGetVoltage(obj.DAC, obj.Channels);
+
+                    % resp = query(obj.DAC.client, sprintf('SOUR:VOLT? (@%d,%d,%d)', obj.Channels));
+                    % v = str2double(strsplit(strtrim(resp), ','));
+                    % if numel(v) ~= 3 || any(isnan(v))
+                    %     v = arrayfun(@(ch) str2double(query(obj.DAC.client, ...
+                    %         sprintf('SOUR%d:VOLT?', ch))), obj.Channels);
+                    % end
             end
             v = v(:).';
         end

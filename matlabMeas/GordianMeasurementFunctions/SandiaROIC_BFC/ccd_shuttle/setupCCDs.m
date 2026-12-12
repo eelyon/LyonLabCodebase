@@ -10,7 +10,7 @@ common = {'VHigh', +2, 'VLow', -2};
 
 %% Vertical CCD: coax (unfiltered), Basel DAC, HBW 100 kHz.
 % Electron parks on phi_v_2, travels 2 -> 3 -> 1.
-ccdV = ccdShuttle('vertical', pinout.phi_v_1.device, [pinout.phi_v_2.port pinout.phi_v_3.port pinout.phi_v_1.port], ...
+ccdV = ccdShuttle('vertical', pinout.phi_v_1.device, [pinout.phi_v_1.port pinout.phi_v_3.port pinout.phi_v_2.port], ...
     common{:}, 'FilterCutoffHz', 100e3, ...
     'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 3e-3, 'Dwell', 10e-3);
 
@@ -31,8 +31,8 @@ ccdH1 = ccdShuttle('horizontal1', pinout.phi_h1_1.device, [pinout.phi_h1_1.port 
 % sine: 2 kHz -> 250 points x 2 us, amplitude loss 0.07 %, common delay 4.1 us
 % ccdH2 = ccdShuttle.fromPinout('horizontal2', pinout, {'phi_h2_1', 'phi_h2_2', 'phi_h2_3'}, ...
     % common{:}, loom{:}, 'Waveform', 'sine', 'Frequency', 2e3);
-% ccdH2 = ccdShuttle('horizontal2', pinout.phi_h2_1.device, [pinout.phi_h2_1.port pinout.phi_h2_2.port pinout.phi_h2_3.port], ...
-    % common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 3e-3, 'Dwell', 10e-3);
+ccdH2 = ccdShuttle('horizontal2', pinout.phi_h2_1.device, [pinout.phi_h2_1.port pinout.phi_h2_2.port pinout.phi_h2_3.port], ...
+    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 3e-3, 'Dwell', 10e-3);
 
 %% ---- typical use (not executed by this script) ---------------------------
 %   ccdV.park();               % phi_v_2 = +2 V, phi_v_3 = phi_v_1 = -1 V

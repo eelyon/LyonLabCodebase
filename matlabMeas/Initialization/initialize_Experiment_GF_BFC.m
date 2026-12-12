@@ -13,7 +13,7 @@ baselDAC = baselDAC('172.29.117.62',24,'baselDAC')
 % hDAC = HarvardDAC('COM5','hDAC',8);
 
 %% SIM900 for biasing HEMTs
-% sim900 = SIM900('COM5')
+sim900 = SIM900('COM3')
 
 %% DC pinout script
 pinout_sandia_roic;
@@ -36,3 +36,4 @@ siglentFilament = SPD330('172.29.117.67',1)
 %% GUIs
 controlDACGUI = DACMonitorGUI(qDAC);
 supplyDACGUI = DACMonitorGUI(baselDAC);
+sim928GUI = SIM928MonitorGUI(sim900);
