@@ -13,7 +13,7 @@ baselDAC = baselDAC('172.29.117.62',24,'baselDAC')
 % hDAC = HarvardDAC('COM5','hDAC',8);
 
 %% SIM900 for biasing HEMTs
-sim900 = SIM900('COM3')
+sim900 = SIM900('COM4')
 
 %% DC pinout script
 pinout_sandia_roic;

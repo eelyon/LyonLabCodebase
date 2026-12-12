@@ -125,9 +125,9 @@ for value = paramVector
 
 %     sigDACRamp(device,port,value,5,1100);
     if strcmp(sweepType, 'PHAS') | strcmp(sweepType, 'Vpp')
-        setVal(device_id, port, value); delay(1.1e-3);
+        setVal(device_id, port, value); delay(10e-3);
     else
-        setDACVolts(device_id, port, value); delay(1.1e-3);
+        setDACVolts(device_id, port, value); delay(10e-3);
     end
     delay(settling_time); % delay to get a settled lowpass filter
 

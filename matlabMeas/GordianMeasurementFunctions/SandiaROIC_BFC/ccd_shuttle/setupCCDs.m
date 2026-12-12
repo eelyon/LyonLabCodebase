@@ -6,11 +6,11 @@
 %
 % Channel order = travel order: {parking gate, next gate, gate after that}.
 
-common = {'VHigh', +2, 'VLow', -2};
+common = {'VHigh', +2, 'VLow', -1};
 
 %% Vertical CCD: coax (unfiltered), Basel DAC, HBW 100 kHz.
 % Electron parks on phi_v_2, travels 2 -> 3 -> 1.
-ccdV = ccdShuttle('vertical', pinout.phi_v_1.device, [pinout.phi_v_1.port pinout.phi_v_3.port pinout.phi_v_2.port], ...
+ccdV = ccdShuttle('vertical', pinout.phi_v_1.device, [pinout.phi_v_2.port pinout.phi_v_3.port pinout.phi_v_1.port], ...
     common{:}, 'FilterCutoffHz', 100e3, ...
     'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 3e-3, 'Dwell', 10e-3);
 
@@ -19,7 +19,7 @@ ccdV = ccdShuttle('vertical', pinout.phi_v_1.device, [pinout.phi_v_1.port pinout
 % Chain tau = 1.59 + 2.50 us; step settles to 1 % in 14.0 us, 0.1 % in 19.8 us.
 % Values below are the ELECTRICAL lower limits; the electron transfer itself
 % may need slower clocks - start slower and decrease from there.
-% loom = {'FilterCutoffHz', [230e3 63.6e3]};
+loom = {'FilterCutoffHz', [230e3 63.6e3]};
 
 % trapezoid: edge 10 levels x 2 us (QDAC LIST minimum), plateau 100 us -> T = 2*(20+100) = 240 us;
 % all gates static for (100 - 2*20)/3 = 20 us between edges (> 19.8 us, 0.1 % settling)

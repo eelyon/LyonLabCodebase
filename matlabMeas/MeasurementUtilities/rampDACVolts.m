@@ -72,7 +72,7 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
     % =================================================================
     if isa(dac, 'baselDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 5e-3; end
+        if isempty(dwellSec), dwellSec = 0; end
         baselDACRampVoltage(dac, channels, voltages, numSteps, dwellSec);
 
     % =================================================================

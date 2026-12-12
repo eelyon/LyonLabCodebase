@@ -71,9 +71,9 @@ pinout.d6.port = 21;
 pinout.phi_v_1.device = baselDAC;
 pinout.phi_v_1.port = 22;
 pinout.phi_v_2.device = baselDAC;
-pinout.phi_v_2.port = 24;
+pinout.phi_v_2.port = 23;
 pinout.phi_v_3.device = baselDAC;
-pinout.phi_v_3.port = 23;
+pinout.phi_v_3.port = 24;
 
 pinout.d7.device = qDAC;
 pinout.d7.port = 9; % compensation door for 2nd twiddle-sense
