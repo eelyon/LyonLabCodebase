@@ -6,13 +6,13 @@
 %
 % Channel order = travel order: {parking gate, next gate, gate after that}.
 
-common = {'VHigh', +2, 'VLow', -1};
+common = {'VHigh', +2, 'VLow', -2};
 
 %% Vertical CCD: coax (unfiltered), Basel DAC, HBW 100 kHz.
 % Electron parks on phi_v_2, travels 2 -> 3 -> 1.
 ccdV = ccdShuttle('vertical', pinout.phi_v_1.device, [pinout.phi_v_2.port pinout.phi_v_3.port pinout.phi_v_1.port], ...
     common{:}, 'FilterCutoffHz', 100e3, ...
-    'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 3e-3, 'Dwell', 10e-3);
+    'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 50e-3, 'Dwell', 150e-3);
 
 %% Horizontal CCDs: loom (63.6 kHz RC), QDAC HIGH filter (~100 kHz).
 % Electrons park on phi_h*_1, travel 1 -> 2 -> 3.
@@ -26,7 +26,7 @@ loom = {'FilterCutoffHz', [230e3 63.6e3]};
 % ccdH1 = ccdShuttle.fromPinout('horizontal1', pinout, {'phi_h1_1', 'phi_h1_2', 'phi_h1_3'}, ...
     % common{:}, loom{:}, 'Waveform', 'cosine', 'NumSteps', 20, 'EdgeTime', 100e-6, 'Dwell', 200e-6);
 ccdH1 = ccdShuttle('horizontal1', pinout.phi_h1_1.device, [pinout.phi_h1_1.port pinout.phi_h1_2.port pinout.phi_h1_3.port], ...
-    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 3e-3, 'Dwell', 10e-3);
+    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 50e-3, 'Dwell', 150e-3);
 
 % sine: 2 kHz -> 250 points x 2 us, amplitude loss 0.07 %, common delay 4.1 us
 % ccdH2 = ccdShuttle.fromPinout('horizontal2', pinout, {'phi_h2_1', 'phi_h2_2', 'phi_h2_3'}, ...

@@ -1,11 +1,15 @@
 function setDACVolts(dac, channels, voltages)
-%SETVOLTAGES  Set DAC channel voltages, whichever DAC object you hand it.
+%SETDACVOLTS  Set DAC channel voltages, whichever DAC object you hand it.
 %
-%   setVoltages(dac, channels, voltages)
+%   setDACVolts(dac, channels, voltages)
 %
 %   Dispatches to the right class method:
-%       baselDAC  ->  baselDACSetVoltage   (single multiple-SET string)
-%       qDAC      ->  QDACSetVoltage       (SCPI, fixed DC mode)
+%       baselDAC  ->  baselDACSetVoltage   (single multiple-SET string;
+%                     refuses channels driven by a RAMP/STEP generator or an
+%                     AWG, and only drives channels whose status is ON)
+%       QDAC      ->  QDACSetVoltage       (SCPI, fixed DC mode; the
+%                     instrument updates the channels one after another -
+%                     for a common update use QDACSetVoltage(..., 'Sync', true))
 %       sigDAC    ->  sigDACSetVoltage     (per-channel CH/VOLT pairs)
 %
 %   channels  vector of channel numbers
@@ -15,10 +19,11 @@ function setDACVolts(dac, channels, voltages)
 %       setDACVolts(basel, [1 2 3], [0.1 -0.2 1.5]);
 %       setDACVolts(qdac,  1:24, 0);            % scalar expands
 %
-%   All three DACs step immediately to the new value. If the outputs are
-%   connected to a sample, use rampVoltage instead.
+%   All three DACs step immediately to the new value (the QDAC slews if a
+%   DC slew limit is set). If the outputs are connected to a sample, use
+%   rampDACVolts instead.
 %
-%   See also RAMPVOLTAGE
+%   See also RAMPDACVOLTS
 
     [channels, voltages] = normalizeDACInputs(dac, channels, voltages);
 

@@ -103,10 +103,10 @@ classdef DACMonitorGUI < handle
         % ------------------------------------------------------------------
         ROWS_PER_COL = 8
         C_PLAIN  = [0.96 0.96 0.96]
-        C_AMBER  = [1.00 0.84 0.50]     % QDAC LOW range, baselDAC HBW
-        C_BLUE   = [0.72 0.85 1.00]     % QDAC FILTer DC
-        C_GREEN  = [0.75 0.93 0.75]     % QDAC FILTer MED, baselDAC ON
-        C_GREY   = [0.80 0.80 0.80]     % baselDAC OFF
+        C_AMBER  = [1.00 0.84 0.50]     % QDAC LOW range / FILTer DC, baselDAC LBW / SYN mode
+        C_BLUE   = [0.72 0.85 1.00]     % QDAC FILTer MED, baselDAC RMP/AWG mode
+        C_GREEN  = [0.75 0.93 0.75]     % baselDAC ON
+        C_GREY   = [0.80 0.80 0.80]     % defaults (QDAC HIGH, baselDAC HBW), baselDAC OFF
         C_RED    = [1.00 0.70 0.70]     % unknown / error
         C_DUPL   = [1.00 0.90 0.60]     % two gates on one channel
         C_UNLOCK = [1.00 0.62 0.55]     % lock button while settings are editable
@@ -121,7 +121,7 @@ classdef DACMonitorGUI < handle
                 instrumentName = 'qDAC'          % variable name (text) or the DAC object
                 opts.Pinout = []
                 opts.AutoRefresh (1,1) logical = false
-                opts.Period (1,1) double {mustBePositive} = 10
+                opts.Period (1,1) double {mustBePositive} = 2
                 opts.ReadOnOpen = []
             end
             if isobject(instrumentName)
@@ -614,6 +614,26 @@ classdef DACMonitorGUI < handle
                 return
             end
             gate = app.channelText(c);
+            if strcmp(app.dacClass, 'baselDAC')
+                % Fresh mode from the DAC (also updates the cache): no status or
+                % bandwidth change on a channel a RAMP/STEP generator or an AWG
+                % is driving, e.g. a ccdShuttle move or a fast 2D scan.
+                try
+                    m = upper(strtrim(baselDACQueryMode(app.getDAC(), c)));
+                catch ME
+                    src.Value = oldVal;
+                    uialert(app.UIFigure, ME.message, 'Mode not readable');
+                    return
+                end
+                if ~ismember(m, {'DAC', 'SYN'})
+                    src.Value = oldVal;
+                    app.refreshFromCache(c);
+                    uialert(app.UIFigure, sprintf(['%s is in mode %s:\n%s\n\n' ...
+                        'Stop the generator first.'], gate, m, DACMonitorGUI.modeText(m)), ...
+                        'Channel busy', 'Icon', 'warning');
+                    return
+                end
+            end
             [what, question, okText, extraArgs] = app.describeChange(c, k, oldVal, newVal);
             sel = uiconfirm(app.UIFigure, question, ['Change ' what], ...
                 'Options', {okText, 'Cancel'}, 'DefaultOption', 2, ...
@@ -1021,4 +1041,4 @@ end
 % -------------------------------------------------------------------------
 function out = ifelse(cond, a, b)
     if cond, out = a; else, out = b; end
-end
+end

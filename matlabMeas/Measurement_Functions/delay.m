@@ -1,7 +1,5 @@
-function [] = delay(delayInSeconds)
-
-tic;
-while toc < delayInSeconds
+function delay(delayInSeconds)
+t = tic;
+while toc(t) < delayInSeconds
 end
-
 end
