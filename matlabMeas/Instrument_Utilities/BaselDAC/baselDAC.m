@@ -6,6 +6,7 @@ classdef baselDAC < handle
     %
     %       dac = baselDAC('COM3', 24, 'dac');          % RS-232
     %       dac = baselDAC('192.168.0.5', 24, 'dac');   % TCP/IP Telnet (preferred)
+    %       dac = baselDAC('192.168.0.5', 24, 'dac', 'Transport', 'tcpclient');  % old transport
     %
     %       baselDACSetVoltage(dac, [1 2 3], [0.1 -0.2 1.5]);
     %       v = baselDACQueryVoltage(dac, 5);
@@ -71,6 +72,10 @@ classdef baselDAC < handle
     %   - awgEpoch: per-board count of AWG/WAV/POLY configuration writes (and
     %     RMP STEP 1) sent through this object, so code that caches AWG
     %     settings (ccdShuttle) can tell that they were changed here.
+    %   - Transport (Dec 2026): Telnet now uses a java.net.Socket by default,
+    %     because tcpclient took ~14-15 ms per round trip on Windows against
+    %     ~1 ms with java.net.Socket (measured); 'Transport','tcpclient' keeps
+    %     the old transport. RS-232 is unchanged (serialport).
     %
     %   Command reference: LNHR DAC IIa Programmer's Manual, Rev. 2.1a
     %   (software release 3.5.xy); LNHR DAC IIa Commander Description 1.2a;
@@ -80,7 +85,7 @@ classdef baselDAC < handle
         numChannels {mustBeNumeric}     % 12 or 24 (detected from the device)
         identifier                      % response to "IDN?" (may be multi-line)
         comPort                         % COM port name or IP address
-        client                          % serialport or tcpclient object
+        client                          % serialport, tcpclient or java.net.Socket object
         name                            % variable name in base workspace
         channelVoltages                 % 1 x numChannels cached voltages [V] (NaN = not readable)
         channelStatus                   % 1 x numChannels cellstr 'ON'/'OFF'
@@ -95,13 +100,17 @@ classdef baselDAC < handle
         scan = []                       % configuration/state of the last fast 2D scan
         cmdLog = {}                     % last LOGLENGTH commands sent (debugging)
         awgEpoch = [0 0]                % [lower upper] board: AWG/WAV/POLY config writes + RMP STEP 1
+        transport = ''                  % 'java' | 'tcpclient' | 'serialport'
     end
 
     properties (Access = private)
-        linkOpts = struct()             % BaudRate, TcpPort, Timeout, ConnectTimeout
+        linkOpts = struct()             % BaudRate, TcpPort, Timeout, ConnectTimeout, Transport
         linkId = ''                     % identifies this object's entry in the connection registry
         tLastCtrl = []                  % tic of the last CONTROL command
         stepConvention = []             % STEP generator: increments = ST + stepConvention (0 or -1)
+        ioJava = false                  % true: client is a java.net.Socket
+        jOut = []                       % java.io.OutputStream of the socket
+        jReader = []                    % java.io.BufferedReader (ISO-8859-1) on its input
     end
 
     properties (Constant, Access = private)
@@ -140,6 +149,12 @@ classdef baselDAC < handle
             %     'Timeout'        (default 5 s) per read
             %     'ConnectTimeout' (default 3 s) Telnet connect
             %     'Connection'     'auto' | 'serial' | 'tcpip'
+            %     'Transport'      'auto' (default) | 'java' | 'tcpclient'.
+            %                      Telnet: 'auto' = 'java' (java.net.Socket,
+            %                      Nagle off), or tcpclient with a warning if
+            %                      MATLAB has no Java; 'tcpclient' = MATLAB
+            %                      tcpclient as before. RS-232: always serialport;
+            %                      'java' is an error, 'tcpclient' is ignored.
             %     'Verbose'        (default false)
             %     'ShowState'      (default true) print channels that are ON,
             %                      biased or driven by a generator
@@ -153,6 +168,7 @@ classdef baselDAC < handle
                 opts.Timeout        (1,1) double {mustBePositive} = 5
                 opts.ConnectTimeout (1,1) double {mustBePositive} = 3
                 opts.Connection     (1,:) char {mustBeMember(opts.Connection,{'auto','serial','tcpip'})} = 'auto'
+                opts.Transport      (1,:) char {mustBeMember(opts.Transport,{'auto','java','tcpclient'})} = 'auto'
                 opts.Verbose        (1,1) logical = false
                 opts.ShowState      (1,1) logical = true
             end
@@ -161,8 +177,14 @@ classdef baselDAC < handle
             obj.numChannels = numChannels;
             obj.verbose     = opts.Verbose;
             [obj.connectionType, obj.comPort] = baselDAC.resolveAddress(port, opts.Connection);
+            if strcmp(obj.connectionType, 'serial') && strcmp(opts.Transport, 'java')
+                error('baselDAC:badTransport', ...
+                    ['''Transport'', ''java'' is for Telnet only; %s is an RS-232 ' ...
+                     'connection (serialport). Omit ''Transport''.'], obj.comPort);
+            end
             obj.linkOpts = struct('BaudRate', opts.BaudRate, 'TcpPort', opts.TcpPort, ...
-                'Timeout', opts.Timeout, 'ConnectTimeout', opts.ConnectTimeout);
+                'Timeout', opts.Timeout, 'ConnectTimeout', opts.ConnectTimeout, ...
+                'Transport', opts.Transport);
 
             obj.openLink();
             try
@@ -226,7 +248,7 @@ classdef baselDAC < handle
                                  '  If the DAC still holds a stale Telnet session, select\n' ...
                                  '  "Restart the device" -> "Restart Telnet now!" on its front panel.\n' ...
                                  '  Retrying in %.1f s ...\n'], k, opts.Attempts, ME.message, opts.Wait);
-                        delay(opts.Wait);
+                        pause(opts.Wait);
                     end
                 end
             end
@@ -434,7 +456,7 @@ classdef baselDAC < handle
             obj.sendMultipleSet(arrayfun(@(c) sprintf('%d %s', c, bw), change, 'UniformOutput', false));
             obj.channelBW(change) = {bw};
             if ~isempty(wasOn)
-                delay(opts.OffTime);
+                pause(opts.OffTime);
                 obj.sendMultipleSet(arrayfun(@(c) sprintf('%d ON', c), wasOn, 'UniformOutput', false));
                 obj.channelStatus(wasOn) = {'ON'};
             end
@@ -501,7 +523,7 @@ classdef baselDAC < handle
             if any(~strcmp(obj.channelBW, opts.Bandwidth))
                 obj.sendSet('ALL OFF');
                 obj.sendSet(sprintf('ALL %s', opts.Bandwidth));
-                delay(obj.BWOFFTIME);
+                pause(obj.BWOFFTIME);
             end
 
             % 4. final values
@@ -522,37 +544,41 @@ classdef baselDAC < handle
             %   numSteps  number of increments (>= 1). dV = (target - start)/numSteps,
             %             levels start + k*dV, k = 1 ... numSteps; the first increment
             %             is applied at once (same convention as QDACRampVoltage).
-            %   dwellSec  EXTRA wait after each level [s], on top of the write/
-            %             acknowledge handshake. Step period = handshake + dwellSec.
-            %             0 = as fast as the handshake allows ~ 14 ms per step. The wait is done
-            %             by delay.m (busy-wait, must be on the path), not
-            %             delay(), whose resolution on Windows is ~15 ms.
-            %
+            %   dwellSec  [s] fixed step-to-step interval, e.g. 4e-3: each level is
+            %             sent Period after the previous one was sent; the reply is
+            %             read inside that time and the rest is busy-waited
+            %             (tic/toc, us resolution). A level whose reply takes longer than Period is
+            %             followed at once by the next one, and the ramp warns
+            %             (stats.lateSteps). Default = 5e-3, min. = 2e-3.
             %   'StartFrom'   'device' (default): read mode and voltage of every
             %                 channel from the DAC first (two queries, ~2 ms) and
             %                 refuse channels that are not in DAC mode.
             %                 'cache': use channelVoltages (fast; only when you
             %                 know nothing else has moved the outputs).
-            %   'HoldLast'    also wait dwellSec after the last level. Default true.
             %   'WarmUp'      with 'cache': one read-only query first, so the first
             %                 step is not slowed by an idle link. Default true.
             %
             %   stats  .tSend    [s] send time of each step, relative to step 1
             %          .tXfer    [s] write -> acknowledgement time of each step
-            %          .period   [s] diff(tSend) = tXfer + dwell (+ overhead)
+            %                    ('Ack','end': write time only)
+            %          .lateSteps  steps whose reply took longer than dwellSec
             arguments
                 obj
                 channels        double
                 voltages        double
                 numSteps        (1,1) double {mustBeInteger, mustBePositive}  = 100
-                dwellSec        (1,1) double {mustBeNonnegative, mustBeFinite} = 0
-                opts.HoldLast   (1,1) logical = true
-                opts.WarmUp     (1,1) logical = true
+                dwellSec        (1,1) double {mustBeNonnegative, mustBeFinite} = 2e-3
+                opts.WarmUp     (1,1) logical = false
                 opts.StartFrom  (1,:) char {mustBeMember(opts.StartFrom, {'device','cache'})} = 'device'
             end
 
             [channels, voltages] = obj.checkChannelsVoltages(channels, voltages);
             nCh = numel(channels);
+            
+            if dwellSec < 2e-3
+                error('baselDAC:lowDwell', ...
+                    'dwellSec = %.3g ms is too short; choose 2 ms or more.', 1e3 * dwellSec);
+            end
 
             % --- start point (also warms up the link) -------------------------
             if strcmp(opts.StartFrom, 'device')
@@ -581,28 +607,38 @@ classdef baselDAC < handle
             useFast = strcmp(obj.connectionType, 'tcpip') || ...
                       max(strlength(stepStr)) <= obj.MAXSERIALCMD;
 
-            % --- send loop: write + acknowledge, then dwell -----------------------
+            % --- send loop: write (+ acknowledge), then dwell or wait for the period -
             tSend = zeros(1, numSteps);                                 % [s]
             tXfer = zeros(1, numSteps);                                 % [s]
-            t0 = tic;
+            tRamp = tic;
             for s = 1:numSteps
-                tSend(s) = toc(t0);
+                tStep = tic;
+                tSend(s) = toc(tRamp);
                 if useFast
                     obj.fastSet(stepStr(s));
                 else
                     obj.sendMultipleSet(cellstr(split(stepStr(s), ";")).');   % RS-232 chunking
                 end
-                tXfer(s) = toc(t0) - tSend(s);
-                if dwellSec > 0 && (s < numSteps || opts.HoldLast)
-                    delay(dwellSec);                                    % user's busy-wait (delay.m)
+                tXfer(s) = toc(tRamp) - tSend(s);
+                while toc(tStep) < dwellSec         % user's busy-wait (delay.m)
                 end
             end
 
             obj.channelVoltages(channels) = voltages;
             obj.syncBaseWorkspace('channelVoltages');
 
+            % lateSteps = [];
+            lateSteps = find(tXfer > dwellSec);
+            if ~isempty(lateSteps)
+                warning('baselDAC:rampLate', ...
+                    ['%d of %d levels took longer than the %.3g ms period (longest %.3g ms, ' ...
+                     'step %d). See stats.lateSteps.'], ...
+                    numel(lateSteps), numSteps, 1e3 * dwellSec, 1e3 * max(tXfer), ...
+                    find(tXfer == max(tXfer), 1));
+            end
             if nargout > 0
-                stats = struct('tSend', tSend, 'tXfer', tXfer, 'period', diff(tSend));
+                stats = struct('tSend', tSend, 'tXfer', tXfer, 'period', diff(tSend), ...
+                    'lateSteps', lateSteps);
             end
         end
 
@@ -686,7 +722,7 @@ classdef baselDAC < handle
                 timeout = rampTime * opts.Cycles * (1 + opts.Shape) + 2;
                 while toc(t0) < timeout
                     if obj.controlQueryNum([gen ' S?']) == 0, break; end   % 0 = idle
-                    delay(0.05);
+                    pause(0.05);
                 end
                 obj.queryModes();
                 obj.queryVoltages();
@@ -795,7 +831,7 @@ classdef baselDAC < handle
 
             % WAV writes are acknowledged before the size is updated (BASPI
             % sleeps 0.2 s here "because of firmware"); poll instead.
-            delay(obj.ctrlWait);
+            pause(obj.ctrlWait);
             obj.pollControl(sprintf('WAV-%s MS?', g), @(v) v == N, 2, ...
                 sprintf('WAV-%s holds a different number of points than written (%d)', g, N));
 
@@ -1252,7 +1288,7 @@ classdef baselDAC < handle
                 end
                 dt = toc(s.tLastStart);
                 if dt < s.minRetrigger
-                    delay(s.minRetrigger - dt);
+                    pause(s.minRetrigger - dt);
                 end
             end
 
@@ -1266,7 +1302,7 @@ classdef baselDAC < handle
             k = obj.scan.linesStarted;
 
             if opts.Wait
-                delay(s.lineTime);
+                pause(s.lineTime);
                 obj.pollControl(sprintf('AWG-%s S?', g), @(v) v == 0, opts.Timeout, ...
                     sprintf('AWG-%s still playing line %d', g, k));
                 if k == s.nLines
@@ -1347,7 +1383,7 @@ classdef baselDAC < handle
                         'Scan not finished after %.1f s (RMP state %d, AWG state %d, cycles done %d).', ...
                         opts.Timeout, rs, as, nCyc);
                 end
-                delay(opts.Poll);
+                pause(opts.Poll);
             end
             obj.finishScan();
             r.elapsed = toc(s.tStart);
@@ -1562,13 +1598,13 @@ classdef baselDAC < handle
             % RAWQUERY  Send an arbitrary command and return one response line.
             cmd = char(cmd);
             obj.requireLink();
-            flush(obj.client);
+            obj.ioFlushInput();
             obj.logCommand(cmd);
             obj.noteConfigWrite(cmd);
             if obj.verbose, fprintf('>> %s\n', cmd); end
             try
-                writeline(obj.client, cmd);
-                resp = readline(obj.client);
+                obj.ioWriteLine(cmd);
+                resp = obj.ioReadLine();
             catch ME
                 error('baselDAC:linkError', ...
                     'Communication with %s failed on "%s": %s\nIf the link dropped, call baselDACReconnect(%s).', ...
@@ -1599,11 +1635,11 @@ classdef baselDAC < handle
             end
             cmd = char(cmd);
             obj.requireLink();
-            if isnan(opts.Timeout), opts.Timeout = obj.client.Timeout; end
-            flush(obj.client);
+            if isnan(opts.Timeout), opts.Timeout = obj.ioGetTimeout(); end
+            obj.ioFlushInput();
             obj.logCommand(cmd);
             if obj.verbose, fprintf('>> %s\n', cmd); end
-            writeline(obj.client, cmd);
+            obj.ioWriteLine(cmd);
 
             CR = char(13);
             buf = '';
@@ -1611,22 +1647,23 @@ classdef baselDAC < handle
             t0 = tic;
             tLast = tic;
             while toc(t0) < opts.Timeout
-                n = obj.client.NumBytesAvailable;
+                n = obj.ioBytesAvailable();
                 if n > 0
-                    chunk = read(obj.client, n, "char");
+                    chunk = obj.ioReadChars(n);
                     buf = [buf, char(chunk(:).')]; %#ok<AGROW>
                     got = true;
                     tLast = tic;
-                    if endsWith(regexprep(buf, '\n+$', ''), [CR CR])
-                        delay(0.03);
-                        if obj.client.NumBytesAvailable == 0
+                    if endsWith(regexprep(buf, '\n+$', ''), [CR CR]) || ...
+                            endsWith(buf, [CR newline CR newline])         % IIa: empty last line
+                        pause(0.03);
+                        if obj.ioBytesAvailable() == 0
                             break
                         end
                     end
                 elseif got && toc(tLast) > opts.QuietTime
                     break
                 else
-                    delay(0.005);
+                    pause(0.005);
                 end
             end
             lines = strtrim(regexp(buf, '\r\n|\r|\n', 'split'));
@@ -1651,7 +1688,7 @@ classdef baselDAC < handle
             obj.controlGap();
             resp = obj.rawQuery(['C ' cmd]);
             obj.checkErrorCodes(resp, ['C ' cmd]);
-            if waitAfter > 0, delay(waitAfter); end
+            if waitAfter > 0, pause(waitAfter); end
         end
 
         function resp = controlQuery(obj, q)
@@ -1715,21 +1752,24 @@ classdef baselDAC < handle
             if ~isempty(old)
                 stillOpen = false;
                 try
-                    stillOpen = isvalid(old.client);
+                    stillOpen = clientIsOpen(old.client);
                 catch
                 end
                 if stillOpen
                     fprintf(['baselDAC: closing the connection to %s still held by an older ' ...
                              'baselDAC object in this MATLAB session.\n'], obj.comPort);
                     try
-                        delete(old.client);
+                        clientClose(old.client);
                     catch
                     end
-                    delay(0.3);
+                    pause(0.3);
                 end
                 connectionRegistry('remove', key);
             end
 
+            obj.ioJava = false;
+            obj.jOut = [];
+            obj.jReader = [];
             switch obj.connectionType
                 case 'serial'
                     % 8 data bits, 1 stop bit, no parity, XON/XOFF (manual 3.1)
@@ -1738,13 +1778,34 @@ classdef baselDAC < handle
                         'FlowControl', 'software', 'Timeout', obj.linkOpts.Timeout);
                     % device expects <LF> in, answers with <CR+LF>
                     configureTerminator(obj.client, "CR/LF", "LF");
+                    obj.transport = 'serialport';
                 case 'tcpip'
+                    % Objects from before 'Transport' existed have no such field.
+                    useJava = ~(isfield(obj.linkOpts, 'Transport') && ...
+                        strcmp(obj.linkOpts.Transport, 'tcpclient'));
                     try
                         % Nagle off: every command is a few bytes followed by a read.
-                        obj.client = tcpclient(obj.comPort, obj.linkOpts.TcpPort, ...
-                            'Timeout', obj.linkOpts.Timeout, ...
-                            'ConnectTimeout', obj.linkOpts.ConnectTimeout, ...
-                            'EnableTransferDelay', false);
+                        if useJava
+                            try
+                                obj.ioOpenJava();
+                            catch MEj
+                                % No JVM (e.g. R2026b+ without an OpenJDK): 'auto'
+                                % falls back to tcpclient, an explicit 'java' fails.
+                                if ~strcmp(MEj.identifier, 'baselDAC:noJava') || ...
+                                        (isfield(obj.linkOpts, 'Transport') && strcmp(obj.linkOpts.Transport, 'java'))
+                                    rethrow(MEj);
+                                end
+                                warning('baselDAC:noJava', '%s Using tcpclient (slower).', MEj.message);
+                                useJava = false;
+                            end
+                        end
+                        if ~useJava
+                            obj.client = tcpclient(obj.comPort, obj.linkOpts.TcpPort, ...
+                                'Timeout', obj.linkOpts.Timeout, ...
+                                'ConnectTimeout', obj.linkOpts.ConnectTimeout, ...
+                                'EnableTransferDelay', false);
+                            obj.transport = 'tcpclient';
+                        end
                     catch ME
                         error('baselDAC:noConnection', ...
                             ['Could not open a Telnet connection to %s:%d.\n' ...
@@ -1760,29 +1821,32 @@ classdef baselDAC < handle
                              'Original error: %s'], obj.comPort, obj.linkOpts.TcpPort, ME.message);
                     end
                     % Telnet commands end in <CR+LF> (manual 3.2); answers too.
-                    configureTerminator(obj.client, "CR/LF");
+                    % (ioWriteLine appends <CR+LF> on the Java socket.)
+                    if ~useJava, configureTerminator(obj.client, "CR/LF"); end
             end
             [~, id] = fileparts(tempname);
             obj.linkId = id;
             connectionRegistry('set', key, struct('client', obj.client, 'owner', obj.linkId));
-            delay(0.5);
-            flush(obj.client);
+            pause(0.5);
+            obj.ioFlushInput();
         end
 
         function closeLink(obj)
             % Close the socket / port explicitly and drop the registry entry.
             c = obj.client;
             obj.client = [];
+            obj.jOut = [];
+            obj.jReader = [];
             if ~isempty(obj.linkId)
                 connectionRegistry('remove', obj.linkKey(), obj.linkId);
             end
             if ~isempty(c)
                 try
-                    if isvalid(c), flush(c); end
+                    if ~isjava(c) && isvalid(c), flush(c); end
                 catch
                 end
                 try
-                    delete(c);
+                    clientClose(c);
                 catch
                 end
             end
@@ -1791,13 +1855,164 @@ classdef baselDAC < handle
         function requireLink(obj)
             ok = false;
             try
-                ok = ~isempty(obj.client) && isvalid(obj.client);
+                ok = obj.ioIsOpen();
             catch
             end
             if ~ok
                 error('baselDAC:notConnected', ...
                     'Not connected to %s. Call baselDACReconnect(%s).', obj.comPort, obj.name);
             end
+        end
+
+        % ---------------- transport: all I/O on obj.client ----------------
+        % ioJava true: obj.client is a java.net.Socket (jOut / jReader hold
+        % its streams); otherwise a tcpclient or serialport, used as before.
+        % Objects created before these properties existed hold a tcpclient
+        % and have ioJava = false or [] (both false in 'if'), so they keep
+        % using the tcpclient branch.
+
+        function ioOpenJava(obj)
+            % Connect a java.net.Socket to comPort:TcpPort (Nagle off). The
+            % reader decodes ISO-8859-1, i.e. one char per byte (Telnet
+            % negotiation bytes from the DAC are flushed after connecting).
+            try
+                s = java.net.Socket();
+            catch ME
+                error('baselDAC:noJava', 'Java is not available in this MATLAB session (%s).', ...
+                    javaErrorText(ME));
+            end
+            try
+                s.connect(java.net.InetSocketAddress(obj.comPort, obj.linkOpts.TcpPort), ...
+                    int32(max(1, round(1000 * obj.linkOpts.ConnectTimeout))));
+                s.setTcpNoDelay(true);
+                s.setSoTimeout(int32(max(1, round(1000 * obj.linkOpts.Timeout))));
+                out = s.getOutputStream();
+                rdr = java.io.BufferedReader(java.io.InputStreamReader( ...
+                    s.getInputStream(), 'ISO-8859-1'));
+            catch ME
+                try
+                    s.close();
+                catch
+                end
+                error('baselDAC:javaSocket', '%s', javaErrorText(ME));
+            end
+            obj.client    = s;
+            obj.jOut      = out;
+            obj.jReader   = rdr;
+            obj.ioJava    = true;
+            obj.transport = 'java';
+        end
+
+        function tf = ioIsOpen(obj)
+            tf = ~isempty(obj.client) && clientIsOpen(obj.client);
+        end
+
+        function ioWriteLine(obj, cmd)
+            % Send one command line: <CR+LF> on Telnet, the configured
+            % terminator (<LF>) on serialport.
+            if obj.ioJava
+                try
+                    obj.jOut.write(typecast([uint8(char(cmd)) uint8([13 10])], 'int8'));
+                    obj.jOut.flush();
+                catch ME
+                    obj.ioJavaError(ME, 'write');
+                end
+            else
+                writeline(obj.client, cmd);
+            end
+        end
+
+        function resp = ioReadLine(obj)
+            % One response line without its terminator, as a string; [] on
+            % timeout (as readline returns). End of stream or a socket error
+            % throws baselDAC:linkError.
+            if obj.ioJava
+                try
+                    line = obj.jReader.readLine();
+                catch ME
+                    if contains(ME.message, 'SocketTimeout')
+                        resp = [];
+                        return
+                    end
+                    obj.ioJavaError(ME, 'read');
+                end
+                % MATLAB may hand back a java.lang.String object instead of a
+                % char (seen on the lab PC, Dec 2026): convert explicitly.
+                % Java null arrives as [] (numeric): the DAC closed the link.
+                if isnumeric(line)
+                    error('baselDAC:linkError', ...
+                        'The connection to %s was closed by the DAC.', obj.comPort);
+                end
+                resp = string(char(line));
+            else
+                resp = readline(obj.client);
+            end
+        end
+
+        function n = ioBytesAvailable(obj)
+            % Bytes waiting to be read. Java socket: 1 if any (reader.ready,
+            % which includes the reader's own buffer), else 0.
+            if obj.ioJava
+                try
+                    n = double(obj.jReader.ready());
+                catch ME
+                    obj.ioJavaError(ME, 'read');
+                end
+            else
+                n = obj.client.NumBytesAvailable;
+            end
+        end
+
+        function chunk = ioReadChars(obj, n)
+            % Read n waiting chars (tcpclient / serialport) or, on the Java
+            % socket, every char that can be read without blocking.
+            if obj.ioJava
+                chunk = blanks(0);
+                try
+                    while obj.jReader.ready()
+                        c = obj.jReader.read();
+                        if c < 0, break; end
+                        chunk(end+1) = char(c); %#ok<AGROW>
+                    end
+                catch ME
+                    obj.ioJavaError(ME, 'read');
+                end
+            else
+                chunk = read(obj.client, n, "char");
+            end
+        end
+
+        function ioFlushInput(obj)
+            % Discard unread input (tcpclient / serialport: flush both buffers,
+            % as before; Java writes are sent immediately).
+            if obj.ioJava
+                try
+                    k = 0;
+                    while obj.jReader.ready() && k < 1e6
+                        obj.jReader.read();
+                        k = k + 1;
+                    end
+                catch ME
+                    obj.ioJavaError(ME, 'flush');
+                end
+            else
+                flush(obj.client);
+            end
+        end
+
+        function t = ioGetTimeout(obj)
+            % Read timeout [s].
+            if obj.ioJava
+                t = double(obj.client.getSoTimeout()) / 1000;
+            else
+                t = obj.client.Timeout;
+            end
+        end
+
+        function ioJavaError(obj, ME, what)
+            % Re-throw a Java I/O exception as baselDAC:linkError.
+            error('baselDAC:linkError', 'Socket %s to %s failed: %s', ...
+                what, obj.comPort, javaErrorText(ME));
         end
 
         function idn = identify(obj)
@@ -1926,7 +2141,7 @@ classdef baselDAC < handle
                     error('baselDAC:stillBusy', 'Channel(s) %s still driven by a generator after %.0f s.', ...
                         mat2str(channels(busy)), timeout);
                 end
-                delay(0.05);
+                pause(0.05);
             end
             obj.queryVoltages();
         end
@@ -1965,8 +2180,9 @@ classdef baselDAC < handle
             end
             stepV  = rate * obj.SOFTRAMPPERIOD;
             nSteps = max(1, ceil(dV / stepV));
-            baselDACRampVoltage(obj, channels, targets, nSteps, dV / nSteps / rate, ...
-                'StartFrom', 'cache', 'HoldLast', false);
+            dwell  = max(dV / nSteps / rate, 2e-3);
+            baselDACRampVoltage(obj, channels, targets, nSteps, dwell, ...
+                'StartFrom', 'cache');
         end
 
         % ------------------------------ AWG ----------------------------------
@@ -2092,7 +2308,7 @@ classdef baselDAC < handle
             if ~isempty(obj.tLastCtrl)
                 dt = toc(obj.tLastCtrl);
                 if dt < obj.CTRLMINGAP
-                    delay(obj.CTRLMINGAP - dt);
+                    pause(obj.CTRLMINGAP - dt);
                 end
             end
             obj.tLastCtrl = tic;
@@ -2108,8 +2324,51 @@ classdef baselDAC < handle
                 if toc(t0) > timeout
                     error('baselDAC:pollTimeout', '%s (C %s -> %g after %.1f s).', what, q, v, timeout);
                 end
-                delay(interval);
+                pause(interval);
             end
+        end
+
+        function collectStepReplies(obj, stepStr)
+            % Read the replies to a ramp sent with 'Ack','end': one line per
+            % level, in order. On a refused level or a missing reply, wait
+            % for stragglers, discard them (so the next command's reply lines
+            % up), re-read mode and voltage of every channel, then error.
+            nSteps = numel(stepStr);
+            bad = []; firstBad = '';
+            for s = 1:nSteps
+                resp = obj.ioReadLine();
+                if isempty(resp) || any(ismissing(resp))
+                    obj.discardRampReplies();
+                    error('baselDAC:timeout', ...
+                        ['Only %d of %d ramp levels were acknowledged. The outputs may not be ' ...
+                         'at the target; the cache was re-read from the DAC.'], s - 1, nSteps);
+                end
+                r = strtrim(char(resp));
+                if isempty(r) || any(r ~= '0' & r ~= ';')
+                    bad(end+1) = s; %#ok<AGROW>
+                    if isempty(firstBad), firstBad = r; end
+                end
+            end
+            if ~isempty(bad)
+                obj.discardRampReplies();
+                codes = baselDAC.splitList(firstBad);
+                code  = codes(~strcmp(codes, '0'));
+                if isempty(code), code = {firstBad}; end
+                error('baselDAC:rampStep', ...
+                    ['%d of %d ramp levels were refused (first: level %d, "%s" -> %s: %s).\n' ...
+                     'The other levels were applied. Present voltages re-read from the DAC.'], ...
+                    numel(bad), nSteps, bad(1), stepStr(bad(1)), code{1}, baselDAC.errorText(code{1}));
+            end
+        end
+
+        function discardRampReplies(obj)
+            % After a failed deferred-ack ramp: let queued levels finish
+            % (<= ~1 ms each), drop their replies, refresh mode and voltage.
+            pause(0.1);
+            obj.ioFlushInput();
+            obj.queryModes();
+            obj.queryVoltages();
+            obj.syncBaseWorkspace('channelVoltages');
         end
 
         function logCommand(obj, cmd)
@@ -2239,8 +2498,8 @@ classdef baselDAC < handle
         function fastSet(obj, cmd)
             % FASTSET  Hot-path write/read: no flush, no verbose echo. Safe
             %   without flush() because each write is paired with one read.
-            writeline(obj.client, cmd);
-            resp = readline(obj.client);
+            obj.ioWriteLine(cmd);
+            resp = obj.ioReadLine();
             if isempty(resp) || ismissing(resp)
                 error('baselDAC:timeout', 'No response to "%s".', cmd);
             end
@@ -2419,4 +2678,32 @@ function out = connectionRegistry(action, key, entry)
                 end
             end
     end
+end
+
+% ========================================================================
+%  LOCAL FUNCTIONS: transport-independent open / close of a client object
+% ========================================================================
+function tf = clientIsOpen(c)
+%CLIENTISOPEN  True if c (java.net.Socket, tcpclient or serialport) is open.
+    if isjava(c)
+        tf = c.isConnected() && ~c.isClosed();
+    else
+        tf = isvalid(c);
+    end
+end
+
+function clientClose(c)
+%CLIENTCLOSE  Close a java.net.Socket, or delete a tcpclient / serialport.
+    if isjava(c)
+        c.close();
+    else
+        delete(c);
+    end
+end
+
+function txt = javaErrorText(ME)
+%JAVAERRORTEXT  The "java....Exception: ..." line of a Java error, else the message.
+    txt = ME.message;
+    tok = regexp(txt, '(java\.[\w\.$]*(Exception|Error)[^\r\n]*)', 'tokens', 'once');
+    if ~isempty(tok), txt = tok{1}; end
 end

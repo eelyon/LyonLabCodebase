@@ -9,6 +9,12 @@ classdef QDAC < handle
     %       qdac = QDAC('192.168.8.197', 24, 'qdac');               % Ethernet, port 5025
     %       qdac = QDAC('192.168.8.197', 24, 'qdac', 'SlewRate', 1); % + 1 V/s DC slew limit
     %       qdac = QDAC('COM5', 24, 'qdac');                        % USB-serial, 921600 Bd
+    %       qdac = QDAC('192.168.8.197', 24, 'qdac', 'Transport', 'tcpclient'); % old transport
+    %
+    %   TRANSPORT (Ethernet): a java.net.Socket by default (Nagle off). Change
+    %   note, Dec 2026: tcpclient took ~15 ms per query round trip on Windows,
+    %   java.net.Socket ~0.5 ms (measured). 'Transport','tcpclient' restores
+    %   the previous behaviour. USB-serial always uses serialport.
     %
     %   DC OUTPUTS
     %       QDACSetVoltage(qdac, [1 2 3], [0.1 -0.2 0.5]);  % FIXed mode, immediate
@@ -87,7 +93,7 @@ classdef QDAC < handle
         IPAddress                       % IP address (Ethernet) or '' for serial
         comPort                         % COM port (serial) or '' for Ethernet
         connectionType                  % 'tcpip' | 'serial'
-        client                          % tcpclient or serialport object
+        client                          % java.net.Socket, tcpclient or serialport object
         name                            % variable name in the base workspace (GUI)
         identifier                      % *IDN? response
         numChannels {mustBeNumeric}     % 24 on the QDAC-II Compact
@@ -112,6 +118,7 @@ classdef QDAC < handle
     properties (SetAccess = private)
         scpiLog = {}                    % last SCPI_LOG_LENGTH commands (debugging)
         firmware = ''                   % firmware field of *IDN?
+        transport = ''                  % 'java' | 'tcpclient' | 'serialport'
     end
 
     properties (Access = private)
@@ -121,6 +128,9 @@ classdef QDAC < handle
         traceMaxAbs                     % containers.Map: trace name -> max|y|
         triggerOwners                   % containers.Map: internal trigger -> owner label
         connKey       = ''              % key in the open-connection counter
+        ioJava        = false           % true: client is a java.net.Socket
+        jOut          = []              % java.io.OutputStream of the socket
+        jReader       = []              % java.io.BufferedReader (ISO-8859-1) on its input
     end
 
     properties (Constant)
@@ -160,6 +170,13 @@ classdef QDAC < handle
             %     'TcpPort'         5025 (SCPI socket)
             %     'Timeout'         10 s
             %     'Connection'      'auto' | 'tcpip' | 'serial'
+            %     'Transport'       'auto' (default) | 'java' | 'tcpclient'.
+            %                       Ethernet: 'auto' = 'java' (java.net.Socket,
+            %                       Nagle off; Timeout also limits the connect),
+            %                       or tcpclient with a warning if MATLAB has no
+            %                       Java; 'tcpclient' = MATLAB tcpclient as before.
+            %                       Serial: always serialport; 'java' is an error,
+            %                       'tcpclient' is ignored.
             %     'SlewRate'        [] (leave as is) or V/s applied to all channels
             %     'AutoCheckErrors' true
             %     'Verbose'         false
@@ -170,6 +187,7 @@ classdef QDAC < handle
                 opts.TcpPort        (1,1) double = 5025
                 opts.Timeout        (1,1) double {mustBePositive} = 10
                 opts.Connection     (1,:) char {mustBeMember(opts.Connection, {'auto','tcpip','serial'})} = 'auto'
+                opts.Transport      (1,:) char {mustBeMember(opts.Transport, {'auto','java','tcpclient'})} = 'auto'
                 opts.SlewRate       double = []
                 opts.AutoCheckErrors (1,1) logical = true
                 opts.Verbose        (1,1) logical = false
@@ -200,7 +218,24 @@ classdef QDAC < handle
                     obj.IPAddress = address;
                     obj.comPort   = '';
                     try
-                        obj.client = tcpclient(address, opts.TcpPort, 'Timeout', opts.Timeout);
+                        useJava = ~strcmp(opts.Transport, 'tcpclient');
+                        if useJava
+                            try
+                                obj.ioOpenJava(address, opts.TcpPort, opts.Timeout, opts.Timeout);
+                            catch MEj
+                                % No JVM (e.g. R2026b+ without an OpenJDK): 'auto'
+                                % falls back to tcpclient, an explicit 'java' fails.
+                                if ~strcmp(MEj.identifier, 'QDAC:noJava') || strcmp(opts.Transport, 'java')
+                                    rethrow(MEj);
+                                end
+                                warning('QDAC:noJava', '%s Using tcpclient (slower).', MEj.message);
+                                useJava = false;
+                            end
+                        end
+                        if ~useJava
+                            obj.client = tcpclient(address, opts.TcpPort, 'Timeout', opts.Timeout);
+                            obj.transport = 'tcpclient';
+                        end
                     catch ME
                         error('QDAC:noConnection', ...
                             ['Could not open %s:%d.\n  - Check the address shown by ' ...
@@ -209,9 +244,15 @@ classdef QDAC < handle
                              'Original error: %s'], address, opts.TcpPort, ME.message);
                     end
                 case 'serial'
+                    if strcmp(opts.Transport, 'java')
+                        error('QDAC:badTransport', ...
+                            ['''Transport'', ''java'' is for Ethernet only; %s is a serial ' ...
+                             'connection (serialport). Omit ''Transport''.'], address);
+                    end
                     obj.IPAddress = '';
                     obj.comPort   = address;
                     obj.client    = serialport(address, QDAC.SERIAL_BAUD, 'Timeout', opts.Timeout);
+                    obj.transport = 'serialport';
             end
             % Count open connections per address: the instrument accepts at
             % most MAX_CONNECTIONS, and objects held elsewhere (ccdShuttle,
@@ -226,9 +267,9 @@ classdef QDAC < handle
                     nOpen, address, QDAC.MAX_CONNECTIONS);
             end
             % Commands end in LF; responses (except binary blocks) end in LF.
-            configureTerminator(obj.client, "LF");
-            delay(0.2);
-            flush(obj.client, "input");
+            if ~obj.ioJava, configureTerminator(obj.client, "LF"); end
+            pause(0.2);
+            obj.ioFlushInput();
 
             % --- identify ------------------------------------------------
             obj.identifier = obj.scpiQuery('*IDN?');
@@ -257,13 +298,13 @@ classdef QDAC < handle
         function delete(obj)
             % DELETE  Release the socket / serial port (called by clear).
             try
-                if ~isempty(obj.client), flush(obj.client, "input"); end
+                if ~isempty(obj.client), obj.ioFlushInput(); end
             catch
             end
             if ~isempty(obj.client) && ~isempty(obj.connKey)
                 QDAC.connectionCount(obj.connKey, -1);
             end
-            obj.client = [];
+            obj.ioClose();
         end
 
         function QDACClose(obj)
@@ -368,7 +409,7 @@ classdef QDAC < handle
                 voltages
                 numSteps     (1,1) double {mustBeInteger, mustBePositive} = 100
                 dwell        (1,1) double = 1e-3
-                opts.Wait    (1,1) logical = false
+                opts.Wait    (1,1) logical = true
                 opts.Timeout (1,1) double = NaN
             end
             [ch, v] = obj.checkChannelsVoltages(channels, voltages);
@@ -475,17 +516,17 @@ classdef QDAC < handle
         end
 
         function QDACWaitForDC(obj, channels, targets, timeout, expectedTime)
-            % QDACWAITFORDC  Block until (i) every channel that is running a DC
-            %   SWEep has finished (SWE:NCL? = 0) AND (ii) every output reads
-            %   back within settleTolerance of its target.
-            %   Condition (i) is applied ONLY to channels in DC:MODE SWE.
-            %   Channels in FIXed mode (e.g. FILTer = DC, stepped from MATLAB by
-            %   softwareRamp, or set by QDACSetVoltage with a slew limit) never
-            %   run a sweep: their SWE:NCL? keeps the configured, never-executed
-            %   count (typically 1) and must not gate the wait.
-            %   Leaves the channels in FIXed mode (bumpless per cmd ref).
-            %   expectedTime [s]: remaining ramp time; the first poll is delayed
-            %   by this much so that a normal ramp needs only one poll.
+            % QDACWAITFORDC  Block until every output reads back within
+            %   settleTolerance of its target, then put the channels in FIXed
+            %   mode (bumpless per cmd ref).
+            %   expectedTime [s]: remaining ramp time at the call. That time is
+            %   waited first without talking to the instrument (pause() for all
+            %   but the last 20 ms, then a busy-wait), so a normal ramp needs
+            %   ONE readback query. A SWEep ends on its target value, so the
+            %   readback alone shows that it has finished (it may still hold
+            %   its last level for up to one dwell; the output is at the target
+            %   then). DC mode, SWE:NCL? and slew rates are queried only after
+            %   a timeout, for the error message.
             arguments
                 obj
                 channels
@@ -495,40 +536,25 @@ classdef QDAC < handle
             end
             [ch, vT] = obj.checkChannelsVoltages(channels, targets);
             t0 = tic;
-
-            % One query: which channels are actually sweeping?
-            dcMode = strtrim(obj.queryList('SOUR:DC:MODE?', ch));   % 1 x N cellstr
-            swept  = strncmpi(dcMode, 'SWE', 3);                    % 1 x N logical
-            chSwe  = ch(swept);
-
-            if expectedTime > 1e-3
-                delay(expectedTime);
-            end
+            QDAC.waitUntil(t0, expectedTime);
             pollInterval = min(0.02, max(1e-3, expectedTime / 20));   % [s]
 
             while true
-                % Condition (i): sweeps finished (vacuously true if none)
-                if isempty(chSwe)
-                    sweepsDone = true;
-                else
-                    sweepsDone = all(obj.queryNum('SOUR:SWE:NCL?', chSwe) == 0);
-                end
-                % Condition (ii): readback within tolerance
-                if sweepsDone
-                    vNow = QDACGetVoltage(obj, ch);
-                    if all(abs(vNow - vT) <= obj.settleTolerance), break; end
-                end
+                vNow = QDACGetVoltage(obj, ch);
+                if all(abs(vNow - vT) <= obj.settleTolerance), break; end
 
                 if toc(t0) > timeout
                     obj.checkErrors('QDACWaitForDC (timeout)');   % configuration error?
-                    vNow = QDACGetVoltage(obj, ch);                % [V]
-                    err  = abs(vNow - vT);                         % [V]
-                    ncl  = nan(size(ch));                          % NaN = not sweeping
-                    if ~isempty(chSwe)
-                        ncl(swept) = obj.queryNum('SOUR:SWE:NCL?', chSwe);
+                    vNow   = QDACGetVoltage(obj, ch);              % [V]
+                    err    = abs(vNow - vT);                       % [V]
+                    dcMode = strtrim(obj.queryList('SOUR:DC:MODE?', ch));
+                    swept  = strncmpi(dcMode, 'SWE', 3);
+                    ncl    = nan(size(ch));                        % NaN = not sweeping
+                    if any(swept)
+                        ncl(swept) = obj.queryNum('SOUR:SWE:NCL?', ch(swept));
                     end
                     slew = QDACGetSlewRate(obj, ch);               % [V/s]
-                    bad  = (swept & ncl ~= 0) | (err > obj.settleTolerance);
+                    bad  = err > obj.settleTolerance;
                     info = arrayfun(@(k) sprintf( ...
                         ['  ch %2d: target %+.6f V, readback %+.6f V, |err| %.2e V, ' ...
                          'mode %s, NCL %g, HW slew %g V/s (cache %g)'], ...
@@ -539,7 +565,7 @@ classdef QDAC < handle
                         'Channels %s did not settle within %.2f s:\n%s', ...
                         mat2str(ch(bad)), timeout, strjoin(info, '\n'));
                 end
-                delay(pollInterval);
+                QDAC.waitUntil(tic, pollInterval);
             end
             obj.scpiWrite(['SOUR:DC:MODE FIX,' QDAC.chanList(ch)]);
             obj.finish('QDACWaitForDC');
@@ -645,7 +671,7 @@ classdef QDAC < handle
                 QDACSetAllZero(obj, 'Rate', opts.Rate, 'Wait', true);
             end
             obj.scpiWrite('*RST');
-            delay(1);
+            pause(1);
             obj.scpiQuery('SYST:ERR:ALL?');
             QDACRefresh(obj);
             obj.syncTraceMaps();
@@ -860,7 +886,7 @@ classdef QDAC < handle
             obj.scpiWrite(sprintf('SENS:RANG %s,%s', r, QDAC.chanList(ch)));
             obj.scpiQuery('*STB?');                    % returns once all relays have switched
             aper = obj.queryNum('SENS:APER?', ch);
-            delay(max([aper(:); 0]) + 3e-3);           % manual 5.4.1: >= 3 ms + APERture
+            pause(max([aper(:); 0]) + 3e-3);           % manual 5.4.1: >= 3 ms + APERture
             obj.channelCurrentRange(ch) = {r};
             obj.finish('QDACSetCurrentRange');
         end
@@ -959,15 +985,15 @@ classdef QDAC < handle
             end
 
             restore = onCleanup(@() QDACSetVoltage(obj, ch, v0)); 
-            delay(settle);
+            pause(settle);
             I0 = QDACReadCurrent(obj, ch);
             dI = zeros(n);
             for i = 1:n
                 QDACSetVoltage(obj, ch(i), v0(i) + dV);
-                delay(settle);
+                pause(settle);
                 dI(i, :) = QDACReadCurrent(obj, ch) - I0;
                 QDACSetVoltage(obj, ch(i), v0(i));
-                delay(settle);
+                pause(settle);
                 I0 = QDACReadCurrent(obj, ch);   % fresh baseline for the next gate
             end
             R = abs(dV ./ dI);
@@ -1038,8 +1064,8 @@ classdef QDAC < handle
             end
 
             % Long uploads: extend the timeout for the error query that follows.
-            oldTimeout = obj.client.Timeout;
-            obj.client.Timeout = max(oldTimeout, 10 + 4 * numel(y) / 1e6);
+            oldTimeout = obj.ioGetTimeout();
+            obj.ioSetTimeout(max(oldTimeout, 10 + 4 * numel(y) / 1e6));
             restoreTimeout = onCleanup(@() obj.setClientTimeout(oldTimeout)); 
 
             obj.writeBinaryBlock(sprintf('TRAC:DATA "%s",', traceName), y);
@@ -1300,7 +1326,7 @@ classdef QDAC < handle
                     error(sprintf('QDAC:%sTimeout', tag), '%s still running after %.1f s.', ...
                         upper(tag), timeout);
                 end
-                delay(0.01);
+                pause(0.01);
             end
             obj.finish('QDACGenWait');
         end
@@ -1494,8 +1520,8 @@ classdef QDAC < handle
                     'ch %d: LIST values span [%+.6f, %+.6f] V, outside the %s range [%g, %g] V.', ...
                     ch, min(v), max(v), obj.channelRange{ch}, lim(1), lim(2));
             end
-            oldTimeout = obj.client.Timeout;
-            obj.client.Timeout = max(oldTimeout, 10 + 4 * n / 1e6);
+            oldTimeout = obj.ioGetTimeout();
+            obj.ioSetTimeout(max(oldTimeout, 10 + 4 * n / 1e6));
             restoreTimeout = onCleanup(@() obj.setClientTimeout(oldTimeout));
             obj.writeBinaryBlock(sprintf('SOUR%d:LIST:VOLT ', ch), v);
             obj.checkErrors(sprintf('QDACUploadList ch %d (%d points)', ch, n));
@@ -1914,7 +1940,7 @@ classdef QDAC < handle
             monitorV  = nan(n, 1);
             for k = 1:n
                 QDACSetMonitor(obj, ch(k));
-                delay(opts.Dwell);
+                pause(opts.Dwell);
                 readbackV(k) = QDACGetVoltage(obj, ch(k));
                 if ~isempty(opts.MeasureFcn)
                     monitorV(k) = opts.MeasureFcn();
@@ -2010,7 +2036,7 @@ classdef QDAC < handle
             if obj.batchWrites && obj.batchDepth > 0
                 obj.pendingWrites{end+1} = cmd;
             else
-                writeline(obj.client, cmd);
+                obj.ioWriteLine(cmd);
             end
         end
 
@@ -2021,7 +2047,7 @@ classdef QDAC < handle
             if isempty(obj.pendingWrites), return; end
             payload = [strjoin(obj.pendingWrites, char(10)) char(10)];
             obj.pendingWrites = {};
-            write(obj.client, uint8(payload), "uint8");
+            obj.ioWriteBytes(uint8(payload));
         end
 
         function c = batch(obj)
@@ -2098,11 +2124,11 @@ classdef QDAC < handle
             %   Queued batch writes are sent first, preserving command order.
             cmd = char(cmd);
             obj.flushWrites();
-            flush(obj.client, "input");
+            obj.ioFlushInput();
             obj.logCommand(cmd);
             if obj.verbose, fprintf('>> %s\n', cmd); end
-            writeline(obj.client, cmd);
-            resp = readline(obj.client);
+            obj.ioWriteLine(cmd);
+            resp = obj.ioReadLine();
             if isempty(resp) || ismissing(resp)
                 error('QDAC:timeout', ['No response to "%s". If this was a bad command ' ...
                     'the instrument queues an error instead of answering; check ' ...
@@ -2251,7 +2277,158 @@ classdef QDAC < handle
         end
 
         function setClientTimeout(obj, t)
-            if ~isempty(obj.client), obj.client.Timeout = t; end
+            if ~isempty(obj.client), obj.ioSetTimeout(t); end
+        end
+
+        % ---------------- transport: all I/O on obj.client ----------------
+        % ioJava true: obj.client is a java.net.Socket (jOut / jReader hold
+        % its streams); otherwise a tcpclient or serialport, used as before.
+        % Objects created before these properties existed hold a tcpclient
+        % and have ioJava = false or [] (both false in 'if'), so they keep
+        % using the tcpclient branch.
+
+        function ioOpenJava(obj, address, port, timeout, connectTimeout)
+            % Connect a java.net.Socket (Nagle off). The reader decodes
+            % ISO-8859-1, i.e. one char per byte.
+            try
+                s = java.net.Socket();
+            catch ME
+                error('QDAC:noJava', 'Java is not available in this MATLAB session (%s).', ...
+                    obj.javaErrorText(ME));
+            end
+            try
+                s.connect(java.net.InetSocketAddress(address, port), ...
+                    int32(max(1, round(1000 * connectTimeout))));
+                s.setTcpNoDelay(true);
+                s.setSoTimeout(int32(max(1, round(1000 * timeout))));
+                out = s.getOutputStream();
+                rdr = java.io.BufferedReader(java.io.InputStreamReader( ...
+                    s.getInputStream(), 'ISO-8859-1'));
+            catch ME
+                try
+                    s.close();
+                catch
+                end
+                error('QDAC:javaSocket', '%s', obj.javaErrorText(ME));
+            end
+            obj.client    = s;
+            obj.jOut      = out;
+            obj.jReader   = rdr;
+            obj.ioJava    = true;
+            obj.transport = 'java';
+        end
+
+        function ioWriteLine(obj, cmd)
+            % Send cmd + LF.
+            if obj.ioJava
+                obj.ioWriteBytes([uint8(char(cmd)) uint8(10)]);
+            else
+                writeline(obj.client, cmd);
+            end
+        end
+
+        function ioWriteBytes(obj, bytes)
+            % Send a uint8 row vector as it is (bytes > 127 included).
+            if obj.ioJava
+                try
+                    obj.jOut.write(typecast(bytes, 'int8'));
+                    obj.jOut.flush();
+                catch ME
+                    obj.ioJavaError(ME, 'write');
+                end
+            else
+                write(obj.client, bytes, "uint8");
+            end
+        end
+
+        function resp = ioReadLine(obj)
+            % One response line without its terminator, as a string; [] on
+            % timeout (as readline returns). End of stream or a socket error
+            % throws QDAC:linkError.
+            if obj.ioJava
+                try
+                    line = obj.jReader.readLine();
+                catch ME
+                    if contains(ME.message, 'SocketTimeout')
+                        resp = [];
+                        return
+                    end
+                    obj.ioJavaError(ME, 'read');
+                end
+                % MATLAB may hand back a java.lang.String object instead of a
+                % char (seen on the lab PC, Dec 2026): convert explicitly.
+                % Java null arrives as [] (numeric): the instrument closed the link.
+                if isnumeric(line)
+                    error('QDAC:linkError', ...
+                        'The connection to %s was closed by the instrument.', obj.IPAddress);
+                end
+                resp = string(char(line));
+            else
+                resp = readline(obj.client);
+            end
+        end
+
+        function ioFlushInput(obj)
+            % Discard unread input.
+            if obj.ioJava
+                try
+                    n = 0;
+                    while obj.jReader.ready() && n < 1e6
+                        obj.jReader.read();
+                        n = n + 1;
+                    end
+                catch ME
+                    obj.ioJavaError(ME, 'flush');
+                end
+            else
+                flush(obj.client, "input");
+            end
+        end
+
+        function t = ioGetTimeout(obj)
+            % Read timeout [s].
+            if obj.ioJava
+                t = double(obj.client.getSoTimeout()) / 1000;
+            else
+                t = obj.client.Timeout;
+            end
+        end
+
+        function ioSetTimeout(obj, t)
+            % Read timeout [s]. For the Java socket it applies to each
+            % blocking read of the socket.
+            if obj.ioJava
+                obj.client.setSoTimeout(int32(max(1, round(1000 * t))));
+            else
+                obj.client.Timeout = t;
+            end
+        end
+
+        function ioClose(obj)
+            % Release the connection. A tcpclient / serialport closes when
+            % its last reference goes (as before); the socket is closed here.
+            if isequal(obj.ioJava, true) && ~isempty(obj.client)
+                try
+                    obj.client.close();
+                catch
+                end
+            end
+            obj.client  = [];
+            obj.jOut    = [];
+            obj.jReader = [];
+        end
+
+        function ioJavaError(obj, ME, what)
+            % Re-throw a Java I/O exception as QDAC:linkError.
+            error('QDAC:linkError', 'Socket %s to %s failed: %s', ...
+                what, obj.IPAddress, obj.javaErrorText(ME));
+        end
+
+        function txt = javaErrorText(~, ME)
+            % The "java....Exception: ..." line of a Java error, else the message.
+            txt = ME.message;
+            tok = regexp(txt, '(java\.[\w\.$]*(Exception|Error)[^\r\n]*)', 'tokens', 'once');
+            if ~isempty(tok), txt = tok{1}; end
         end
 
         function finish(obj, context)
@@ -2307,7 +2484,7 @@ classdef QDAC < handle
             obj.flushWrites();
             obj.logCommand(sprintf('%s%s<%d float32>', prefix, header, numel(values)));
             if obj.verbose, fprintf('>> %s%s<%d float32>\n', prefix, header, numel(values)); end
-            write(obj.client, [uint8([prefix header]) payload uint8(10)], "uint8");
+            obj.ioWriteBytes([uint8([prefix header]) payload uint8(10)]);
         end
 
         function startDCSweep(obj, ch)
@@ -2327,7 +2504,7 @@ classdef QDAC < handle
                 b = obj.batch(); 
                 obj.writeGrouped('SOUR:VOLT', ch, vk);
                 clear b
-                delay(dwell);
+                pause(dwell);
             end
         end
 
@@ -2446,6 +2623,18 @@ classdef QDAC < handle
             if isscalar(x), x = repmat(x, 1, n); end
             if numel(x) ~= n
                 error('QDAC:sizeMismatch', 'Expected a scalar or %d values, got %d.', n, numel(x));
+            end
+        end
+
+        function waitUntil(t0, T)
+            % WAITUNTIL  Return when toc(t0) >= T [s]. pause() for all but the
+            %   last 20 ms (MATLAB stays responsive on long waits), then a
+            %   busy-wait: pause() resolution on Windows is ~15 ms.
+            rest = T - toc(t0);
+            if rest > 0.02
+                pause(rest - 0.02);
+            end
+            while toc(t0) < T
             end
         end
 

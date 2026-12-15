@@ -31,7 +31,7 @@ rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vlow,numSteps)
 rampDACVolts(pinout.phi_h1_2.device,pinout.phi_h1_2.port,vlow,numSteps)
 rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
 
-rampDACVolts(pinout.bpg.device,pinout.bpg.port,-2,numSteps) % set bond pad guard
+rampDACVolts(pinout.bpg.device,pinout.bpg.port,-5,numSteps) % set bond pad guard
 
 %% Set 1st twiddle-sense
 rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps)
@@ -72,6 +72,5 @@ rampDACVolts(pinout.trap2.device,pinout.trap2.port,vlow,numSteps)
 rampDACVolts(pinout.trap3.device,pinout.trap3.port,vlow,numSteps)
 rampDACVolts(pinout.trap4.device,pinout.trap4.port,vlow,numSteps)
 
-rampDACVolts(pinout.tm.device,pinout.tm.port,vtm,numSteps,10e-3) % ramp top metal
-delay(1)
+rampDACVolts(pinout.tm.device,pinout.tm.port,vtm,numSteps,20e-3) % ramp top metal
 end

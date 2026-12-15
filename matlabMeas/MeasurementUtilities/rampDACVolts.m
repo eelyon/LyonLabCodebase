@@ -35,10 +35,11 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
 %
 %   PER-DAC BEHAVIOUR
 %     baselDAC  Software-stepped multiple-SET writes via baselDACRampVoltage,
-%               always blocking ('Wait' is ignored). Each step is sent and
-%               acknowledged, then the dwell is waited, so the real step
-%               period is handshake + dwell (handshake measured ~14 ms on
-%               the lab DAC over Telnet; more over RS-232). Default dwell 5 ms.
+%               always blocking ('Wait' is ignored). Over Ethernet the levels
+%               are sent dwell apart and the DAC's replies are checked after
+%               the last level, so the step period is ~dwell (the DAC takes
+%               at most ~1 kHz single SETs). Over RS-232 each reply is read
+%               before the dwell: period = handshake + dwell. Default dwell 5 ms.
 %               The dwell is waited by delay.m, which must be on the path
 %               (dwell 0 needs no delay.m).
 %               Every channel must be in DAC mode: a channel driven by a
@@ -85,13 +86,13 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
     % =================================================================
     if isa(dac, 'baselDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 0; end % by default 15ms already
+        if isempty(dwellSec), dwellSec = 4e-3; end
         baselDACRampVoltage(dac, channels, voltages, numSteps, dwellSec);
 
     % =================================================================
     elseif isa(dac, 'QDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 15e-3; end
+        if isempty(dwellSec), dwellSec = 4e-3; end
         if dwellSec < QDAC.MIN_DWELL
             error('rampVoltage:qdacDwell', ...
                 ['QDAC sweep dwell must be at least %g s. ' ...

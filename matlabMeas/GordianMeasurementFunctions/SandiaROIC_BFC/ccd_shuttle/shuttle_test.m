@@ -54,43 +54,43 @@
 
 % % rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,+2,10)
 % for i = 1:2
-% rampDACVolts(baselDAC,12,+2,10); delay(50e-3)
-% rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,-2,10)
-% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,+2,10)
-% rampDACVolts(baselDAC,12,-2,10); delay(50e-3)
-% rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,+2,10)
-% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,-2,10)
+% rampDACVolts(baselDAC,12,+1,5); % delay(50e-3)
+% rampDACVolts(qDAC,18,-1,5)
+% rampDACVolts(qDAC,19,+1,5)
+% rampDACVolts(baselDAC,12,-1,5); % delay(50e-3)
+% rampDACVolts(qDAC,18,+1,5)
+% rampDACVolts(qDAC,19,-1,5)
 % end
 
 % ccdH1.park(); ccdH1.move(2);
 
-%% 1. Release MATLAB's Telnet session (clear alone is not enough if a
-%     pinout struct or ccdShuttle still holds the object)
-ip = baselDAC.comPort;            % e.g. '192.168.0.5'
-baselDACClose(baselDAC);          % closes the socket everywhere
-
-%% 2. Java socket timing
-N = 50;
-s = java.net.Socket(ip, 23);  s.setTcpNoDelay(true);  s.setSoTimeout(2000);
-out = s.getOutputStream;  in = s.getInputStream;
-pause(0.5);  while in.available() > 0, in.read(); end     % discard any greeting
-
-cmds = {'1 S?', 'ALL V?'};        % queries only: nothing is written to the outputs
-for c = 1:numel(cmds)
-    msg = int8([cmds{c} 13 10]);  % CR+LF
-    t = zeros(N, 1);
-    for k = 1:N
-        tk = tic;  out.write(msg);  out.flush();
-        while true                % read until the LF that ends the reply
-            b = in.read();
-            if b == 10 || b < 0, break; end
-        end
-        t(k) = toc(tk);
-    end
-    fprintf('%-8s Java socket: %.2f ms (median), %.2f ms (max)\n', cmds{c}, 1e3*median(t), 1e3*max(t));
-end
-s.close();
-
-%% 3. Reconnect as usual afterwards
-baselDAC = baselDAC(ip, 24, 'baselDAC');
-% then re-run your pinout script: its entries still point to the closed object
+% %% 1. Release MATLAB's Telnet session (clear alone is not enough if a
+% %     pinout struct or ccdShuttle still holds the object)
+% ip = baselDAC.comPort;            % e.g. '192.168.0.5'
+% baselDACClose(baselDAC);          % closes the socket everywhere
+% 
+% %% 2. Java socket timing
+% N = 50;
+% s = java.net.Socket(ip, 23);  s.setTcpNoDelay(true);  s.setSoTimeout(2000);
+% out = s.getOutputStream;  in = s.getInputStream;
+% pause(0.5);  while in.available() > 0, in.read(); end     % discard any greeting
+% 
+% cmds = {'1 S?', 'ALL V?'};        % queries only: nothing is written to the outputs
+% for c = 1:numel(cmds)
+%     msg = int8([cmds{c} 13 10]);  % CR+LF
+%     t = zeros(N, 1);
+%     for k = 1:N
+%         tk = tic;  out.write(msg);  out.flush();
+%         while true                % read until the LF that ends the reply
+%             b = in.read();
+%             if b == 10 || b < 0, break; end
+%         end
+%         t(k) = toc(tk);
+%     end
+%     fprintf('%-8s Java socket: %.2f ms (median), %.2f ms (max)\n', cmds{c}, 1e3*median(t), 1e3*max(t));
+% end
+% s.close();
+% 
+% %% 3. Reconnect as usual afterwards
+% baselDAC = baselDAC(ip, 24, 'baselDAC');
+% % then re-run your pinout script: its entries still point to the closed object

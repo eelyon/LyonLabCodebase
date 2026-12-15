@@ -1,4 +1,4 @@
-function rampDACVolts(dac, channels, voltages, numSteps, varargin)
+function rampDACVolts_old(dac, channels, voltages, numSteps, varargin)
 %RAMPDACVOLTS  Ramp DAC channels to a target, whichever DAC object you hand it.
 %
 %   rampDACVolts(dac, channels, voltages)

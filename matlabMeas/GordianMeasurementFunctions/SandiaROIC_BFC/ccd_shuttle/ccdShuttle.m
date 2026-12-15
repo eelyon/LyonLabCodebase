@@ -1195,12 +1195,12 @@ classdef ccdShuttle < handle
             dac = obj.DAC;
             % NCLeft? reads 0 both when idle and when armed-not-yet-triggered,
             % so sleep through the nominal duration before polling.
-            pause(max(0, pd.T - toc(pd.t0)) + 0.002);
+            QDAC.waitUntil(pd.t0, pd.T + 0.002);
             while str2double(dac.scpiQuery(sprintf('SOUR%d:LIST:NCL?', obj.Channels(1)))) ~= 0
                 if toc(pd.t0) > pd.T + 5
                     error('ccdShuttle:timeout', 'LISTs still running after %.1f s.', toc(pd.t0));
                 end
-                pause(0.002);
+                delay(0.002);
             end
             e = dac.scpiQuery('SYST:ERR:ALL?');
             if ~startsWith(e, '0')

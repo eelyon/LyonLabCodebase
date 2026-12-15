@@ -10,7 +10,7 @@ numSteps = p.Results.numSteps; % rampDACVolts
 vlow = p.Results.vlow; % closing voltage of ccd
 
 %% Set backing plate and top metal positive then sweep ST middle gate
-rampDACVolts(pinout.filament.device,pinout.filament.port,3,numSteps,100e-3) % ramp filament backing plate
+rampDACVolts(pinout.filament.device,pinout.filament.port,3,numSteps,10e-3) % ramp filament backing plate
 rampDACVolts(pinout.tm.device,pinout.tm.port,1,numSteps,10e-3) % make top metal positive
 delay(1)
 
@@ -32,18 +32,18 @@ rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
 
 %% Set 1st twiddle-sense negative
 rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps)
-rampDACVolts(pinout.d5.device,pinout.d5.port,vlow,numSteps,pinout.d5.dwell)
+rampDACVolts(pinout.d5.device,pinout.d5.port,vlow,numSteps)
 rampDACVolts(pinout.sense1_l.device,pinout.sense1_l.port,vlow,numSteps) % rampSIM900Voltage(sense1_l.device,sense1_l.port,-0.5,waitTimeRC,delta);
 rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,vlow,numSteps)
 rampDACVolts(pinout.twiddle1.device,pinout.twiddle1.port,vlow,numSteps)
 rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,vlow,numSteps)
 rampDACVolts(pinout.sense1_r.device,pinout.sense1_r.port,vlow,numSteps)
 rampDACVolts(pinout.d6.device,pinout.d6.port,vlow,numSteps)
-rampDACVolts(pinout.shield.device,pinout.shield.port,vlow,numSteps,pinout.shield.dwell*10)
+rampDACVolts(pinout.shield.device,pinout.shield.port,vlow,numSteps)
 
 %% Set 2nd twiddle-sense negative
 rampDACVolts(pinout.d7.device,pinout.d7.port,vlow,numSteps) % door for compensation of sense 1
-rampDACVolts(pinout.sense2_l.device,pinout.sense2_l.port,vlow,numSteps); delay(1) % rampSIM900Voltage(sense2_l.device,sense2_l.port,-0.5,waitTimeRC,delta);
+rampDACVolts(pinout.sense2_l.device,pinout.sense2_l.port,vlow,numSteps,20e-3); delay(1) % rampSIM900Voltage(sense2_l.device,sense2_l.port,-0.5,waitTimeRC,delta);
 rampDACVolts(pinout.guard2_l.device,pinout.guard2_l.port,vlow,numSteps)
 rampDACVolts(pinout.twiddle2.device,pinout.twiddle2.port,vlow,numSteps)
 rampDACVolts(pinout.guard2_r.device,pinout.guard2_r.port,vlow,numSteps)
@@ -67,6 +67,6 @@ rampDACVolts(pinout.trap3.device,pinout.trap3.port,vlow,numSteps)
 rampDACVolts(pinout.trap4.device,pinout.trap4.port,vlow,numSteps)
 delay(1)
 
-rampDACVolts(pinout.tm.device,pinout.tm.port,-1,numSteps,10e-3) % make top metal negative
+rampDACVolts(pinout.tm.device,pinout.tm.port,-1,numSteps,20e-3) % make top metal negative
 fprintf('Electrons are ejected.\n')
 end

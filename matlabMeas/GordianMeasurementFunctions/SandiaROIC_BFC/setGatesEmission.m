@@ -16,7 +16,7 @@ vbackmetal = p.Results.vbackmetal;
 %% Set Sommer-Tanner
 rampDACVolts(pinout.tm.device,pinout.tm.port,-2.5,numSteps) % ramp top metal
 rampDACVolts(pinout.m2s.device,pinout.m2s.port,-0.5,numSteps) % ramp M2 shield
-rampDACVolts(pinout.bpg.device,pinout.bpg.port,vlow,numSteps,10e-3) % ramp bond pad guard
+rampDACVolts(pinout.bpg.device,pinout.bpg.port,vlow,numSteps) % ramp bond pad guard
 
 rampDACVolts(pinout.std.device,pinout.std.port,vst,numSteps) % ramp ST-Drive
 rampDACVolts(pinout.sts.device,pinout.sts.port,vst,numSteps) % ramp ST-Sense
