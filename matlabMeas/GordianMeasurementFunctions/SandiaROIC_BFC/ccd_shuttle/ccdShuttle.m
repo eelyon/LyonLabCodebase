@@ -176,6 +176,7 @@ classdef ccdShuttle < handle
         BASEL_MAXPTS    = 65000
         BASEL_MAXCOUNT  = 4e9
         BASEL_SINEPTS   = 2000             % auto cap: upload is point-by-point
+        BASEL_RELEASE   = 0.3              % [s] wait for the channels to leave AWG mode before STOP
         BASEL_LSB       = 838860.74        % codes per volt, as in baselDAC
         QDAC_DTMIN_US   = 2                % SOUR:LIST:DWEL minimum
         QDAC_MAXPTS     = 2097152
@@ -1077,9 +1078,46 @@ classdef ccdShuttle < handle
                 obj.armed = [];
                 error('ccdShuttle:cycles', 'AWG-%s completed %d cycles, expected %d.', g, nDone, pd.count);
             end
+            tRel = obj.baselWaitReleased();                                  % mode AWG -> DAC
             dac.channelVoltages(obj.Channels) = pd.vStart;                   % cache only, no I/O
             r = struct('engine', 'basel-awg', 'pixels', pd.d*pd.count, 'elapsed', toc(pd.t0), ...
-                       'seenRunning', seen);
+                       'seenRunning', seen, 'tRelease', tRel);
+        end
+
+        function tRel = baselWaitReleased(obj)
+            % After a complete run (S? = 0, CD? = count) the channels can
+            % still read mode "AWG" (seen Dec 2026: CH23 > 50 ms later), and
+            % ramps (park(), rampDACVolts) need mode DAC. Poll "ALL M?" (a
+            % QUERY, ~1 ms, not rate-limited like CONTROL); if the channels
+            % are still in AWG mode after BASEL_RELEASE, send AWG-<group>
+            % STOP (the run is already complete, so this only frees the
+            % channels) and poll for up to 1 s more.
+            dac = obj.DAC; t0 = tic; stopped = false;
+            while true
+                m = upper(baselDAC.splitList(dac.rawQuery('ALL M?')));
+                if numel(m) < max(obj.Channels)
+                    error('ccdShuttle:readback', 'Unexpected reply to "ALL M?".');
+                end
+                busy = strcmp(m(obj.Channels), 'AWG');
+                if ~any(busy), break; end
+                el = toc(t0);
+                if ~stopped && el > obj.BASEL_RELEASE
+                    obj.ctrl(sprintf('AWG-%s STOP', obj.baselGroup), 0);
+                    stopped = true;
+                elseif el > obj.BASEL_RELEASE + 1
+                    error('ccdShuttle:notReleased', ...
+                        '%s: CH %s still in AWG mode %.2f s after the run, even after "C AWG-%s STOP".', ...
+                        obj.Name, mat2str(obj.Channels(busy)), el, obj.baselGroup);
+                end
+                pause(0.01);
+            end
+            tRel = toc(t0);
+            if stopped
+                obj.say('  %s: channels left AWG mode only after AWG-%s STOP (%.0f ms).', ...
+                    obj.Name, obj.baselGroup, 1e3*tRel);
+            elseif tRel > 0.005
+                obj.say('  %s: channels left AWG mode %.0f ms after the run.', obj.Name, 1e3*tRel);
+            end
         end
 
         function hexV = volt2hexVec(obj, v)
@@ -1195,12 +1233,12 @@ classdef ccdShuttle < handle
             dac = obj.DAC;
             % NCLeft? reads 0 both when idle and when armed-not-yet-triggered,
             % so sleep through the nominal duration before polling.
-            QDAC.waitUntil(pd.t0, pd.T + 0.002);
+            pause(max(0, pd.T - toc(pd.t0)) + 0.002);
             while str2double(dac.scpiQuery(sprintf('SOUR%d:LIST:NCL?', obj.Channels(1)))) ~= 0
                 if toc(pd.t0) > pd.T + 5
                     error('ccdShuttle:timeout', 'LISTs still running after %.1f s.', toc(pd.t0));
                 end
-                delay(0.002);
+                pause(0.002);
             end
             e = dac.scpiQuery('SYST:ERR:ALL?');
             if ~startsWith(e, '0')

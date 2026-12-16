@@ -60,16 +60,16 @@ end
 
 %% Testing for shuttling to phi_h1_3 (next to phi_v_2) and back
 if shuttle_round == 1
-    MFLISweep1D_getSample('Guard1', 0.4, -2.4, -0.05, 'dev32021', pinout.guard1_l.device, pinout.guard1_l.port, 0,'time_constant', 0.4,'filter_order',2);
+    MFLISweep1D_getSample('Guard1', 0.2, -3, -0.05, 'dev32021', pinout.guard1_l.device, pinout.guard1_l.port, 0,'time_constant', 0.4,'filter_order',3);
     rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,10)
     
-    for i = 1:5
-        shuttleSense1Sense2(pinout,ccdV,'numSteps',10,'vhigh',+3,'vlow',-2)
+    for i = 1:1
+        shuttleSense1Sense2(pinout,ccdV,'numSteps',10,'vhigh',+1,'vlow',-3)
         % MFLISweep1D_getSample('Guard1', 0.4, -3, -0.5, 'dev32021', pinout.guard1_l.device, pinout.guard1_l.port, 0,'time_constant', 0.4,'filter_order',3);
         % rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,20)
         delay(1);
-        shuttleSense2Sense1(pinout,ccdV,'numSteps',10,'vhigh',+3,'vlow',-2)
-        MFLISweep1D_getSample('Guard1', 0.4, -2.4, -0.05, 'dev32021', pinout.guard1_l.device, pinout.guard1_l.port, 0,'time_constant', 0.4,'filter_order',2);
+        shuttleSense2Sense1(pinout,ccdV,'numSteps',10,'vhigh',+1,'vlow',-3)
+        MFLISweep1D_getSample('Guard1', 0.2, -3, -0.05, 'dev32021', pinout.guard1_l.device, pinout.guard1_l.port, 0,'time_constant', 0.4,'filter_order',3);
         rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,10)
     end
 end

@@ -94,3 +94,21 @@
 % %% 3. Reconnect as usual afterwards
 % baselDAC = baselDAC(ip, 24, 'baselDAC');
 % % then re-run your pinout script: its entries still point to the closed object
+
+vhigh = +1;
+vlow = -3;
+ccdV.VHigh = vhigh;
+ccdV.VLow = vlow;
+
+% rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,10)
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,10)
+rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,10)
+rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vhigh,10)
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,10)
+
+ccdV.park(); ccdV.move(-1);
+
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,10)
+rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,10)
+rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,10)
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,10)

@@ -26,13 +26,13 @@ loom = {'FilterCutoffHz', [230e3 63.6e3]};
 % ccdH1 = ccdShuttle.fromPinout('horizontal1', pinout, {'phi_h1_1', 'phi_h1_2', 'phi_h1_3'}, ...
     % common{:}, loom{:}, 'Waveform', 'cosine', 'NumSteps', 20, 'EdgeTime', 100e-6, 'Dwell', 200e-6);
 ccdH1 = ccdShuttle('horizontal1', pinout.phi_h1_1.device, [pinout.phi_h1_1.port pinout.phi_h1_2.port pinout.phi_h1_3.port], ...
-    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 10e-3, 'Dwell', 30e-3);
+    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 5e-3, 'Dwell', 15e-3);
 
 % sine: 2 kHz -> 250 points x 2 us, amplitude loss 0.07 %, common delay 4.1 us
 % ccdH2 = ccdShuttle.fromPinout('horizontal2', pinout, {'phi_h2_1', 'phi_h2_2', 'phi_h2_3'}, ...
     % common{:}, loom{:}, 'Waveform', 'sine', 'Frequency', 2e3);
 ccdH2 = ccdShuttle('horizontal2', pinout.phi_h2_1.device, [pinout.phi_h2_1.port pinout.phi_h2_2.port pinout.phi_h2_3.port], ...
-    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 10e-3, 'Dwell', 30e-3);
+    common{:}, loom{:}, 'Waveform', 'linear', 'NumSteps', 10, 'EdgeTime', 5e-3, 'Dwell', 15e-3);
 
 %% ---- typical use (not executed by this script) ---------------------------
 %   ccdV.park();               % phi_v_2 = +2 V, phi_v_3 = phi_v_1 = -1 V
@@ -53,11 +53,11 @@ ccdH2 = ccdShuttle('horizontal2', pinout.phi_h2_1.device, [pinout.phi_h2_1.port 
 %   ccdH1.Waveform = 'sine';   % switch shape on the fly ...
 %   ccdH1.Frequency = 1e3;     % ... then set the timing (sine uses SinePeriod)
 %
-  ccdH1.plot(2);             % preview; RC overlay uses FilterCutoffHz
+  % ccdH1.plot(2);             % preview; RC overlay uses FilterCutoffHz
   % ccdH1.summary();           % realised timing + settling / attenuation check
   % ccdH2.plot(2);             % preview; RC overlay uses FilterCutoffHz
   % ccdH2.summary();           % realised timing + settling / attenuation check
-  ccdV.plot(2);             % preview; RC overlay uses FilterCutoffHz
+  % ccdV.plot(2);             % preview; RC overlay uses FilterCutoffHz
   % ccdV.summary();           % realised timing + settling / attenuation check
 
     % ccdH1.park()

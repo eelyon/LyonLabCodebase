@@ -10,7 +10,7 @@ p.parse(varargin{:});
 numSteps = p.Results.numSteps; % rampDACVolts
 vhigh = p.Results.vhigh; % holding voltage
 vlow = p.Results.vlow; % closing voltage
-ccd.VHigh = vhigh-1;
+ccd.VHigh = vhigh;
 ccd.VLow = vlow;
 
 % rampDACVolts(pinout.sense2_l.device,pinout.sense2_l.port,vhigh,numSteps)
@@ -27,23 +27,23 @@ ccd.VLow = vlow;
 % rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps)
 % rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vlow,numSteps)
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,numSteps)
-% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow-1,numSteps)
+% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
 % rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vhigh,numSteps)
 % rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps)
-% 
+
 % ccd.park(); ccd.move(-76); % 76 pixels
-% 
-% % for j = 1:5
-% %     rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vhigh,numSteps)
-% %     rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)
-% %     rampDACVolts(pinout.phi_v_3.device,pinout.phi_v_3.port,vhigh,numSteps)
-% %     rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vlow,numSteps)
-% %     rampDACVolts(pinout.phi_v_2.device, pinout.phi_v_2.port,vhigh,numSteps)
-% %     rampDACVolts(pinout.phi_v_3.device, pinout.phi_v_3.port,vlow,numSteps)
-% % end
-% 
-% rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps)
-% rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)
+
+% for j = 1:1
+%     rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vhigh,numSteps)
+%     rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)
+%     rampDACVolts(pinout.phi_v_3.device,pinout.phi_v_3.port,vhigh,numSteps)
+%     rampDACVolts(pinout.phi_v_1.device,pinout.phi_v_1.port,vlow,numSteps)
+%     rampDACVolts(pinout.phi_v_2.device, pinout.phi_v_2.port,vhigh,numSteps)
+%     rampDACVolts(pinout.phi_v_3.device, pinout.phi_v_3.port,vlow,numSteps)
+% end
+
+rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vhigh,numSteps)
+rampDACVolts(pinout.phi_v_2.device,pinout.phi_v_2.port,vlow,numSteps)
 rampDACVolts(pinout.d4.device,pinout.d4.port,vhigh,numSteps)
 rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
 rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vhigh,numSteps)
