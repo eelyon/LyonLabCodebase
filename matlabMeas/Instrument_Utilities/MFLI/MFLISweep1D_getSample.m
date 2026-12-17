@@ -1,7 +1,23 @@
-function [mag,phase,x,y] = MFLISweep1D_getSample(sweepType,start,stop,step,mfli_id,device_id,port,doBackAndForth,varargin)
+function [mag,phase,x,y,onoff] = MFLISweep1D_getSample(sweepType,start,stop,step,mfli_id,device_id,port,doBackAndForth,varargin)
 %MFLISWEEP1D_GETSAMPLE Summary of this function goes here
 % To change the digital lock in parameters like filter stages or tc, you
 % need to change these in the varargin parameters
+%
+% On/off analysis (guard sweeps):
+%   If sweepType contains 'Guard' (e.g. 'Guard1'), the on/off signal change
+%   is computed with onOffDelta after the data are saved, and shown as a
+%   docked figure in the Figures window. Name-value options:
+%     'analyze_onoff'  true (default) / false   turn the analysis on/off
+%     'onoff_side'     'high' (default) / 'low' which side of the step is 'on'
+%     'onoff_mode'     'extremum' (default) / 'auto' / 'peak' / 'plateau':
+%                      how the on and off values are taken ('extremum':
+%                      windows around the min (off side) and max (on side)
+%                      of the smoothed projection, see onOffDelta)
+%   Output onoff.fwd (and onoff.bwd for back-and-forth sweeps) holds the
+%   onOffDelta result, e.g. onoff.fwd.dV_rms; onoff = [] if not run.
+%   Needs onOffDelta.m and projectOnOff.m on the path.
+
+onoff = [];
 
 %% Configure MFLI
 clear ziDAQ;
@@ -48,7 +64,11 @@ p.addParameter('filter_order', 2, isnonneg);
 % Filter time constant
 p.addParameter('time_constant', 0.10, @isnumeric);
 % Demodulation/sampling rate of demodulated data
-p.addParameter('demod_rate', 10e3, @isnumeric);
+p.addParameter('demod_rate', 13e3, @isnumeric);
+% On/off analysis for guard sweeps (see header)
+p.addParameter('analyze_onoff', true, @(x) (islogical(x) || isnumeric(x)) && isscalar(x));
+p.addParameter('onoff_side', 'high', @(s) any(strcmpi(char(s), {'high', 'low'})));
+p.addParameter('onoff_mode', 'extremum', @(s) any(strcmpi(char(s), {'extremum', 'auto', 'peak', 'plateau'})));
 p.parse(varargin{:});
 time_constant = p.Results.time_constant;
 
@@ -88,7 +108,7 @@ if doBackAndForth
     paramVector = [paramVector flippedParam];
 end
 
-% Create arrays for data storage. 
+% Create arrays for data storage.
 [xvals,mag,phase,x,y,stdx,stdy,stdm,stdphase] = deal([]);
 
 % Halfway point in case back and forth is done.
@@ -105,12 +125,12 @@ for value = paramVector
 
 %     sigDACRamp(device,port,value,5,1100);
     if strcmp(sweepType, 'PHAS') | strcmp(sweepType, 'Vpp')
-        setVal(device_id, port, value); delay(1.1e-3);
+        setVal(device_id, port, value); delay(10e-3);
     else
-        setDACVolts(device_id, port, value); delay(1.1e-3);
+        setDACVolts(device_id, port, value); delay(10e-3);
     end
     delay(settling_time); % delay to get a settled lowpass filter
-    
+
     % Perform a global synchronisation between the device and the data server:
     % Ensure that the settings have taken effect on the device before issuing the
     % ``poll`` command and clear the API's data buffers to remove any old
@@ -147,9 +167,49 @@ subPlotFigureHandle.UserData = metadata_struct;
 % Unsubscribe from all paths.
 ziDAQ('unsubscribe', '*');
 
-% Save data
+% Save data (name generated once, so the analysis label matches the saved file)
+plotName = '';
 if ~strcmp(sweepType,'PHAS') && ~strcmp(sweepType,'Vpp')
-    saveData(subPlotFigureHandle, genSR830PlotName(sweepType));
+    plotName = genSR830PlotName(sweepType);
+    saveData(subPlotFigureHandle, plotName);
+end
+
+% On/off analysis for guard sweeps (after saving, so a failure cannot lose data)
+if p.Results.analyze_onoff && contains(char(sweepType), 'Guard', 'IgnoreCase', true)
+    onoff = guardOnOffAnalysis(sweepType, plotName, xvals, x, y, ...
+        doBackAndForth, halfway, p.Results.onoff_side, p.Results.onoff_mode);
+end
+end
+
+%% Function for the on/off analysis of guard sweeps
+function onoff = guardOnOffAnalysis(sweepType, plotName, xvals, x, y, doBackAndForth, halfway, onSide, onMode)
+% Runs onOffDelta on the sweep (each direction separately for back-and-forth
+% sweeps) and shows the result as a docked figure in the Figures window.
+if isempty(plotName)
+    label = char(sweepType);
+else
+    [~, label] = fileparts(char(plotName));   % e.g. 'Guard1_1365'
+end
+
+if doBackAndForth
+    idx  = {1:halfway, halfway+1:numel(xvals)};
+    tags = {' fwd', ' bwd'};
+else
+    idx  = {1:numel(xvals)};
+    tags = {''};
+end
+fields = {'fwd', 'bwd'};
+
+onoff = struct('fwd', [], 'bwd', []);
+for k = 1:numel(idx)
+    try
+        onoff.(fields{k}) = onOffDelta(xvals(idx{k}), x(idx{k}), y(idx{k}), ...
+            'OnSide', onSide, 'OnMode', onMode, 'Label', [label tags{k}], ...
+            'WindowStyle', 'docked');
+    catch err
+        warning('MFLISweep1D:onoffFailed', 'On/off analysis failed for %s%s: %s', ...
+            label, tags{k}, err.message);
+    end
 end
 end
 
@@ -165,7 +225,7 @@ function updatePlots(plotHandles,xvals,mag,phase,x,y,stdm,stdphase,stdx,stdy,doB
         setErrorBarXYData(plotHandles{3},xvals(1:halfway),y(1:halfway),stdy);
         setErrorBarXYData(plotHandles{5},xvals(1:halfway),mag(1:halfway),stdm);
         setErrorBarXYData(plotHandles{7},xvals(1:halfway),phase(1:halfway),stdphase);
-    
+
         setErrorBarXYData(plotHandles{2},xvals(halfway+1:end),x(halfway+1:end),stdx);
         setErrorBarXYData(plotHandles{4},xvals(halfway+1:end),y(halfway+1:end),stdy);
         setErrorBarXYData(plotHandles{6},xvals(halfway+1:end),mag(halfway+1:end),stdm);

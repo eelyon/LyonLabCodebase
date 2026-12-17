@@ -24,7 +24,7 @@ classdef ccdShuttle < handle
     %       trapezoid: B up, A down, C up, B down, A up, C down  played
     %                  backwards = C up, A down, B up, C down, A up, B down
     %     QDAC : one LIST per channel serves both directions; backward plays
-    %            it with LIST:DIRection DOWN (3 writes to switch, no upload).
+    %            it with LIST:DIRection DOWN (DIR + INIT in one send, no upload).
     %            The list starts and ends at the parking state; if the
     %            forward period has fewer than 2 rest samples at its end, one
     %            rest sample is added (period N+1 samples; always for sine).
@@ -46,10 +46,12 @@ classdef ccdShuttle < handle
     %                 Dwell     plateau width, HIGH and LOW, edges excluded
     %                 Period    T = 2*(EdgeTime + Dwell)
     %               and neighbouring gates are shifted by T/3 (120 deg).
-    %               The NumSteps levels sample the ideal ramp at their centres
-    %               ((k-1/2)/NumSteps), so the raw staircase leaves the old
-    %               level at the start of the edge, reaches the new one exactly
-    %               EdgeTime later, and the flat top/bottom is exactly Dwell.
+    %               Edge staircase (same as rampDACVolts): NumSteps equal steps
+    %               of (Vstop - Vstart)/NumSteps; step k jumps to
+    %               Vstart + k*(Vstop - Vstart)/NumSteps and holds it for
+    %               tau = EdgeTime/NumSteps. The last step already sits at the
+    %               rail, so on a scope the jumps span EdgeTime - tau and the
+    %               flat top/bottom lasts Dwell + tau.
     %               Requires Dwell >= 2*EdgeTime, so only one gate moves at a
     %               time; all gates are static for (Dwell - 2*EdgeTime)/3
     %               between consecutive edges (at least one sample, so every
@@ -84,9 +86,23 @@ classdef ccdShuttle < handle
     %     baselDAC : the board's three AWGs (A/B/E for CH 1-12, C/D/F for
     %                CH 13-24), one period in memory, Cycles-Set = |n|,
     %                started together with "C AWG-ABE START" / "C AWG-CDF START".
+    %                Configuring (first arm(), or after invalidate()) also
+    %                puts RMP-A/B (C/D) back into RAMP mode: a STEP generator
+    %                left over from a 2D scan would restart that scan on
+    %                every AWG start.
+    %                With the new baselDAC (awgEpoch), any AWG/WAV/POLY
+    %                write or RMP STEP 1 sent through the driver to this
+    %                board (baselDACAWG*, baselDACFast2D*, baselDACInit, ...)
+    %                is noticed: move() re-arms by itself, forward()/
+    %                backward() refuse until arm(n). With an older baselDAC,
+    %                call ccd.invalidate() after touching the AWGs elsewhere.
     %     QDAC     : DC generator in LIST mode, one period per channel,
     %                LIST:COUNt = |n|, armed on an internal trigger, started
-    %                with "TINT k".
+    %                with "TINT k". All QDAC I/O goes through the QDAC object
+    %                (scpiWrite / scpiQuery / batch / QDACUploadList), never
+    %                its tcpclient directly. The internal trigger is also
+    %                reserved on the QDAC object (QDACReserveTrigger), so the
+    %                driver warns before anything else arms on it.
     %
     %   See also setupCCDs
 
@@ -152,6 +168,7 @@ classdef ccdShuttle < handle
         pending     = []
         armed       = []
         qdacArmed   = false
+        baselEpoch  = NaN                   % Basel: DAC.awgEpoch(board) after our own writes
     end
 
     properties (Constant, Access = private)
@@ -159,6 +176,7 @@ classdef ccdShuttle < handle
         BASEL_MAXPTS    = 65000
         BASEL_MAXCOUNT  = 4e9
         BASEL_SINEPTS   = 2000             % auto cap: upload is point-by-point
+        BASEL_RELEASE   = 0.3              % [s] wait for the channels to leave AWG mode before STOP
         BASEL_LSB       = 838860.74        % codes per volt, as in baselDAC
         QDAC_DTMIN_US   = 2                % SOUR:LIST:DWEL minimum
         QDAC_MAXPTS     = 2097152
@@ -231,15 +249,23 @@ classdef ccdShuttle < handle
                     end
                     obj.claim(sprintf('basel:%s:AWG-%s', addr, obj.baselGroup));
                 case 'qdac'
+                    if ~ismethod(dac, 'QDACUploadList')
+                        error('ccdShuttle:qdacDriver', ...
+                            'This ccdShuttle needs the revised QDAC.m (QDACUploadList, QDACReserveTrigger).');
+                    end
                     if isempty(trig)
                         for n = 1:14
-                            if ccdShuttle.registry('isfree', sprintf('qdac:%s:INT%d', addr, n), obj.regOwner)
+                            if ccdShuttle.registry('isfree', sprintf('qdac:%s:INT%d', addr, n), obj.regOwner) ...
+                                    && ccdShuttle.qdacTriggerFree(dac, n, obj.Name)
                                 trig = n; break
                             end
                         end
                         if isempty(trig), error('ccdShuttle:trigger', 'All 14 internal triggers in use.'); end
                     end
                     obj.claim(sprintf('qdac:%s:INT%d', addr, trig));
+                    % also on the QDAC object: errors if it is the driver's syncTrigger
+                    % or held by something else; same name = re-run of setupCCDs
+                    dac.QDACReserveTrigger(trig, ccdShuttle.qdacOwnerLabel(obj.Name));
                     obj.TriggerNumber = trig;
             end
             for ch = channels
@@ -251,6 +277,19 @@ classdef ccdShuttle < handle
         function delete(obj)
             for k = 1:numel(obj.regKeys)
                 ccdShuttle.registry('release', obj.regKeys{k}, obj.regOwner);
+            end
+            % Drop the trigger reservation on the QDAC object too, unless a
+            % newer ccdShuttle of the same name (re-run of setupCCDs) took the
+            % trigger over: then the registry still holds the key.
+            if strcmp(obj.Device, 'qdac') && ~isnan(obj.TriggerNumber)
+                try
+                    key = sprintf('qdac:%s:INT%d', ccdShuttle.dacAddress(obj.DAC), obj.TriggerNumber);
+                    if ccdShuttle.registry('isfree', key, struct('name', '', 'id', '')) && isvalid(obj.DAC) ...
+                            && strcmp(obj.DAC.QDACTriggerOwner(obj.TriggerNumber), ccdShuttle.qdacOwnerLabel(obj.Name))
+                        obj.DAC.QDACReleaseTrigger(obj.TriggerNumber);
+                    end
+                catch
+                end
             end
         end
 
@@ -325,6 +364,11 @@ classdef ccdShuttle < handle
             [dtUs, N, M] = obj.grid();
             obj.warnQuantised(dtUs, M);
             obj.checkBandwidth(dtUs, M, true);
+            if obj.baselChangedElsewhere()
+                obj.say('%s: AWG settings of board %s were changed through baselDAC; reconfiguring.', ...
+                    obj.Name, obj.baselGroup);
+                obj.invalidate();
+            end
             obj.ensureConfigured();
             vPark  = obj.parkVoltages();
             vStart = obj.startVoltages();
@@ -360,6 +404,12 @@ classdef ccdShuttle < handle
             [dtUs, N] = obj.grid();
             if ~strcmp(a.key, obj.waveKey(dtUs, N))
                 error('ccdShuttle:stale', '%s: settings changed since arm(); call arm(n) or move(n).', obj.Name);
+            end
+            if obj.baselChangedElsewhere()
+                obj.invalidate();
+                error('ccdShuttle:reconfigured', ...
+                    ['%s: the AWG/STEP settings of board %s were changed through baselDAC since arm()\n' ...
+                     '(AWG, 2D-scan or init functions). Call arm(n) or move(n).'], obj.Name, obj.baselGroup);
             end
             if a.rampIn, obj.rampTo(a.vStart); end           % sine with SineRest = 'rails'
             switch obj.Device
@@ -418,10 +468,11 @@ classdef ccdShuttle < handle
                 case 'basel'
                     obj.ctrl(sprintf('AWG-%s STOP', obj.baselGroup), 0);
                 case 'qdac'
-                    for ch = obj.Channels
-                        fprintf(obj.DAC.client, sprintf('SOUR%d:DC:ABOR', ch));
-                        fprintf(obj.DAC.client, sprintf('SOUR%d:DC:MODE FIX', ch));
-                    end
+                    cl = sprintf('(@%d,%d,%d)', sort(obj.Channels));
+                    b = obj.DAC.batch();
+                    obj.DAC.scpiWrite(['SOUR:DC:ABOR ' cl]);
+                    obj.DAC.scpiWrite(['SOUR:DC:MODE FIX,' cl]);
+                    clear b
                     obj.qdacArmed = false;
             end
             obj.pending = [];
@@ -438,6 +489,7 @@ classdef ccdShuttle < handle
             obj.loadedKeys  = {'', '', ''}; obj.loadedDir = 0; obj.qdacDir = 0;
             obj.armed       = [];
             obj.qdacArmed   = false;
+            obj.baselEpoch  = NaN;
         end
 
         function summary(obj)
@@ -459,7 +511,10 @@ classdef ccdShuttle < handle
                 fprintf('  %s: edge %d x %g us = %g us (req. %g), plateau %g us (req. %g)\n', ...
                     obj.Waveform, obj.NumSteps, nStep*dtUs, teUs, obj.EdgeTime*1e6, wUs, obj.Dwell*1e6);
                 fprintf('        T = 2*(edge + plateau) = %g us, %d points of %d us\n', M*dtUs, M, dtUs);
-                fprintf('        all gates static for %g us between consecutive edges\n', gapUs);
+                fprintf('        steps of %.4g V every %g us; flat at the rail on a scope: %g us\n', ...
+                    (obj.VHigh - obj.VLow)/obj.NumSteps, nStep*dtUs, wUs + nStep*dtUs);
+                fprintf('        all gates static for %g us between the last jump of one edge and the next\n', ...
+                    gapUs + nStep*dtUs);
             end
             if M > N
                 fprintf('        (+1 rest sample per period so one list serves both directions)\n');
@@ -608,10 +663,7 @@ classdef ccdShuttle < handle
             if strcmp(obj.Device, 'qdac')
                 if strcmp(obj.Waveform, 'sine')
                     M = N + 1;                                     % sample N-1 is never the start state
-                else
-                    [~, nGap] = obj.quantise(dtUs);
-                    if nGap < 2, M = N + 1; end                    % fewer than 2 rest samples at the end
-                end
+                end                                                % trapezoid: last 2 samples are rest
             end
             if M > maxPts
                 error('ccdShuttle:memory', 'One period needs %d samples (max %d).', M, maxPts);
@@ -688,7 +740,7 @@ classdef ccdShuttle < handle
                 return
             end
             [nStep, nDwell, nSeg] = obj.quantise(dtUs);
-            x = ((1:obj.NumSteps) - 0.5)/obj.NumSteps;             % ramp sampled at level centres
+            x = (1:obj.NumSteps)/obj.NumSteps;                     % equal steps, last one = rail
             switch obj.Waveform
                 case 'linear', s = x;
                 case 'cosine', s = (1 - cos(pi*x))/2;
@@ -743,6 +795,7 @@ classdef ccdShuttle < handle
                 bad  = (1 - A) > 0.01;
             else
                 [~, ~, gapUs] = obj.realised(dtUs);
+                gapUs = gapUs + obj.quantise(dtUs)*dtUs;       % + last step's hold (already at the rail)
                 ts1  = obj.settleTime(1e-2);
                 msg  = sprintf(['static gap between edges %g us vs. 1 %% settling %.3g us ' ...
                                 '(0.1 %%: %.3g us)'], gapUs, ts1*1e6, obj.settleTime(1e-3)*1e6);
@@ -758,12 +811,14 @@ classdef ccdShuttle < handle
 
         % ---------------------------------------------------------------
         function rampTo(obj, v)
-            if strcmp(obj.Device, 'basel'), baselDACGetConfig(obj.DAC); end
+            % The new baselDAC ramps from the voltages it reads from the DAC;
+            % older versions start from the cache, which must be refreshed.
+            if strcmp(obj.Device, 'basel') && ~isprop(obj.DAC, 'channelMode')
+                baselDACGetConfig(obj.DAC);
+            end
             rampDACVolts(obj.DAC, obj.Channels, v, obj.RampSteps);   % blocking
-            if strcmp(obj.Device, 'qdac')
-                for ch = obj.Channels                                 % SWEep -> FIXed, no jump
-                    fprintf(obj.DAC.client, sprintf('SOUR%d:DC:MODE FIX', ch));
-                end
+            if strcmp(obj.Device, 'qdac')                             % SWEep -> FIXed, no jump
+                obj.DAC.scpiWrite(sprintf('SOUR:DC:MODE FIX,(@%d,%d,%d)', sort(obj.Channels)));
                 obj.qdacArmed = false;                                % the ramp used the DC generator
             end
         end
@@ -772,22 +827,32 @@ classdef ccdShuttle < handle
             % One query for all three outputs, without changing any mode.
             switch obj.Device
                 case 'basel'
-                    hx = baselDAC.splitList(obj.DAC.rawQuery('ALL V?'));
+                    resp = obj.DAC.rawQuery('ALL V?');
+                    hx = baselDAC.splitList(resp);
+                    if numel(hx) < max(obj.Channels)
+                        error('ccdShuttle:readback', 'Unexpected reply to "ALL V?": "%s".', resp);
+                    end
                     v  = cellfun(@(h) baselDAC.hex2volt(h), hx(obj.Channels));
                 case 'qdac'
-                    resp = query(obj.DAC.client, sprintf('SOUR:VOLT? (@%d,%d,%d)', obj.Channels));
-                    v = str2double(strsplit(strtrim(resp), ','));
-                    if numel(v) ~= 3 || any(isnan(v))
-                        v = arrayfun(@(ch) str2double(query(obj.DAC.client, ...
-                            sprintf('SOUR%d:VOLT?', ch))), obj.Channels);
-                    end
+                    % QDACGetVoltage sends a sorted channel list and maps the
+                    % reply back to the caller's order (QDAC.queryList).
+                    % A raw 'SOUR:VOLT? (@18,17,19)' comes back in ascending
+                    % channel order, which swaps the roles.
+                    v = QDACGetVoltage(obj.DAC, obj.Channels);
+
+                    % resp = query(obj.DAC.client, sprintf('SOUR:VOLT? (@%d,%d,%d)', obj.Channels));
+                    % v = str2double(strsplit(strtrim(resp), ','));
+                    % if numel(v) ~= 3 || any(isnan(v))
+                    %     v = arrayfun(@(ch) str2double(query(obj.DAC.client, ...
+                    %         sprintf('SOUR%d:VOLT?', ch))), obj.Channels);
+                    % end
             end
             v = v(:).';
         end
 
         function checkAt(obj, vExp)
             vAct = obj.readVoltages();
-            if any(abs(vAct - vExp) > obj.RestTolerance)
+            if ~all(abs(vAct - vExp) <= obj.RestTolerance)          % NaN fails too
                 error('ccdShuttle:notParked', ...
                     '%s: outputs %s V, parking state is %s V. Call park() first.', ...
                     obj.Name, mat2str(vAct, 5), mat2str(vExp, 5));
@@ -799,7 +864,7 @@ classdef ccdShuttle < handle
             tf = ~isempty(a) && a.count == abs(nPixels);           % direction does not matter
             if tf
                 [dtUs, N] = obj.grid();
-                tf = strcmp(a.key, obj.waveKey(dtUs, N));
+                tf = strcmp(a.key, obj.waveKey(dtUs, N)) && ~obj.baselChangedElsewhere();
             end
         end
 
@@ -826,6 +891,26 @@ classdef ccdShuttle < handle
             end
         end
 
+        function tf = baselChangedElsewhere(obj)
+            % True if the driver sent AWG/WAV/POLY writes or RMP STEP 1 to our
+            % board since our own last configuration write (baselDAC.awgEpoch;
+            % older drivers do not count them: always false).
+            tf = strcmp(obj.Device, 'basel') && ~isnan(obj.baselEpoch) && ...
+                 isprop(obj.DAC, 'awgEpoch') && obj.DAC.awgEpoch(obj.boardIndex()) ~= obj.baselEpoch;
+        end
+
+        function syncEpoch(obj)
+            % Record the board's change counter after our own writes (which
+            % the driver counts as well, since they pass through rawQuery).
+            if isprop(obj.DAC, 'awgEpoch')
+                obj.baselEpoch = obj.DAC.awgEpoch(obj.boardIndex());
+            end
+        end
+
+        function b = boardIndex(obj)
+            b = 1 + strcmp(obj.baselGroup, 'CDF');                  % 1 lower, 2 upper board
+        end
+
         function claim(obj, key)
             ccdShuttle.registry('claim', key, obj.regOwner);
             obj.regKeys{end+1} = key;
@@ -849,10 +934,26 @@ classdef ccdShuttle < handle
                     error('ccdShuttle:lbw', ...
                         ['CH %d is in LBW (100 Hz). Switching to HBW turns the channel OFF\n' ...
                          '(1 MOhm to AGND): do it before loading charge:\n' ...
-                         '    baselDACSetBandwidth(dac, %s, ''HBW'')'], ch, mat2str(obj.Channels));
+                         '    baselDACSetBandwidth(dac, %s, ''HBW'')\n' ...
+                         '(the new baselDAC refuses this on biased channels: ramp them to 0 V\n' ...
+                         'first, or add ''AllowAtVoltage'', true)'], ch, mat2str(obj.Channels));
                 end
             end
             if obj.configured, return; end
+            % RMP-A/B (C/D) in STEP mode restart a 2D scan whenever AWG-A/B
+            % (C/D) starts (Commander description 5.6.1): put them back
+            % into RAMP mode first, unless a scan is still running.
+            for g = intersect(obj.baselGens, {'A','B','C','D'}, 'stable')
+                if str2double(dac.rawQuery(sprintf('C RMP-%s STEP?', g{1}))) ~= 0
+                    if str2double(dac.rawQuery(sprintf('C RMP-%s S?', g{1}))) ~= 0
+                        error('ccdShuttle:stepGenerator', ...
+                            ['RMP-%s is running in STEP mode (2D scan on AWG-%s). Stop it first\n' ...
+                             '(baselDACFast2DStop or "C RMP-%s STOP").'], g{1}, g{1}, g{1});
+                    end
+                    obj.ctrl(sprintf('RMP-%s STEP 0', g{1}));
+                    obj.say('  %s: RMP-%s was in STEP mode (2D scan); set back to RAMP.', obj.Name, g{1});
+                end
+            end
             obj.ctrl(sprintf('AWG-%s STOP', grp));
             obj.ctrl(sprintf('AWG-%s ONLY 0', grp));
             for k = 1:3
@@ -876,11 +977,12 @@ classdef ccdShuttle < handle
             obj.loadedKeys = {'', '', ''}; obj.loadedDir = 0;
             obj.loadedCount = NaN; obj.loadedN = NaN; obj.loadedDt = NaN;
             obj.configured = true;
+            obj.syncEpoch();
         end
 
         function ctrl(obj, cmd, wait)
-            % CONTROL command with a configurable settle pause (baselDAC.sendControl
-            % always waits 200 ms).
+            % CONTROL command with its own settle pause (ControlWait; the
+            % driver's sendControl waits dac.ctrlWait).
             if nargin < 3, wait = obj.ControlWait; end
             resp = obj.DAC.rawQuery(['C ' cmd]);
             if ~all(strcmp(baselDAC.splitList(resp), '0'))
@@ -930,6 +1032,7 @@ classdef ccdShuttle < handle
                 for g = obj.baselGens, obj.ctrl(sprintf('AWG-%s CS %d', g{1}, count)); end
                 obj.loadedCount = count;
             end
+            obj.syncEpoch();
         end
 
         function baselFire(obj, a, d)
@@ -939,7 +1042,7 @@ classdef ccdShuttle < handle
             end
             if obj.CheckBeforeFire
                 v = obj.readVoltages();                                      % 1 query
-                if any(abs(v - a.vStart) > obj.RestTolerance)
+                if ~all(abs(v - a.vStart) <= obj.RestTolerance)              % NaN fails too
                     obj.armed = [];
                     error('ccdShuttle:notParked', '%s: outputs %s V, expected %s V. Call park().', ...
                         obj.Name, mat2str(v, 5), mat2str(a.vStart, 5));
@@ -960,27 +1063,67 @@ classdef ccdShuttle < handle
             while true
                 el = toc(pd.t0);
                 s  = str2double(dac.rawQuery(sprintf('C AWG-%s S?', g)));
-                if s == 1
-                    seen = true;
-                    pause(max(0.001, pd.T - el));                            % sleep until nominal end
+                if s == 1                                                    % CONTROL queries:
+                    seen = true;                                             % <= 100 Hz (manual)
+                    pause(max(0.01, pd.T - el));                             % sleep until nominal end
                 elseif el >= pd.T && (seen || el >= pd.T + obj.StatusLatency)
                     break
                 else
-                    pause(min(0.01, max(0.001, pd.T - el)));
+                    pause(0.01);
                 end
                 if el > tMax, error('ccdShuttle:timeout', 'AWGs still running after %.1f s.', el); end
             end
-            cd = str2double(dac.rawQuery(sprintf('C AWG-%s CD?', g)));      % reset to 0 at START
-            if cd ~= pd.count
+            nDone = str2double(dac.rawQuery(sprintf('C AWG-%s CD?', g)));   % reset to 0 at START
+            if nDone ~= pd.count
                 obj.armed = [];
-                error('ccdShuttle:cycles', 'AWG-%s completed %d cycles, expected %d.', g, cd, pd.count);
+                error('ccdShuttle:cycles', 'AWG-%s completed %d cycles, expected %d.', g, nDone, pd.count);
             end
+            tRel = obj.baselWaitReleased();                                  % mode AWG -> DAC
             dac.channelVoltages(obj.Channels) = pd.vStart;                   % cache only, no I/O
             r = struct('engine', 'basel-awg', 'pixels', pd.d*pd.count, 'elapsed', toc(pd.t0), ...
-                       'seenRunning', seen);
+                       'seenRunning', seen, 'tRelease', tRel);
+        end
+
+        function tRel = baselWaitReleased(obj)
+            % After a complete run (S? = 0, CD? = count) the channels can
+            % still read mode "AWG" (seen Dec 2026: CH23 > 50 ms later), and
+            % ramps (park(), rampDACVolts) need mode DAC. Poll "ALL M?" (a
+            % QUERY, ~1 ms, not rate-limited like CONTROL); if the channels
+            % are still in AWG mode after BASEL_RELEASE, send AWG-<group>
+            % STOP (the run is already complete, so this only frees the
+            % channels) and poll for up to 1 s more.
+            dac = obj.DAC; t0 = tic; stopped = false;
+            while true
+                m = upper(baselDAC.splitList(dac.rawQuery('ALL M?')));
+                if numel(m) < max(obj.Channels)
+                    error('ccdShuttle:readback', 'Unexpected reply to "ALL M?".');
+                end
+                busy = strcmp(m(obj.Channels), 'AWG');
+                if ~any(busy), break; end
+                el = toc(t0);
+                if ~stopped && el > obj.BASEL_RELEASE
+                    obj.ctrl(sprintf('AWG-%s STOP', obj.baselGroup), 0);
+                    stopped = true;
+                elseif el > obj.BASEL_RELEASE + 1
+                    error('ccdShuttle:notReleased', ...
+                        '%s: CH %s still in AWG mode %.2f s after the run, even after "C AWG-%s STOP".', ...
+                        obj.Name, mat2str(obj.Channels(busy)), el, obj.baselGroup);
+                end
+                pause(0.01);
+            end
+            tRel = toc(t0);
+            if stopped
+                obj.say('  %s: channels left AWG mode only after AWG-%s STOP (%.0f ms).', ...
+                    obj.Name, obj.baselGroup, 1e3*tRel);
+            elseif tRel > 0.005
+                obj.say('  %s: channels left AWG mode %.0f ms after the run.', obj.Name, 1e3*tRel);
+            end
         end
 
         function hexV = volt2hexVec(obj, v)
+            if any(~isfinite(v(:)))                                  % min/max would map NaN to -10 V
+                error('ccdShuttle:nonFinite', '%s: non-finite AWG sample.', obj.Name);
+            end
             codes = round((v(:) + 10)*obj.BASEL_LSB);
             hexV  = dec2hex(min(max(codes, 0), 16777215), 6);
         end
@@ -991,22 +1134,22 @@ classdef ccdShuttle < handle
     % ===================================================================
     methods (Access = private)
         function qdacConfigure(obj)
-            c = obj.DAC.client;
+            dac = obj.DAC;
             for ch = obj.Channels
-                rng = upper(strtrim(query(c, sprintf('SOUR%d:RANG?', ch))));
+                rng = upper(dac.scpiQuery(sprintf('SOUR%d:RANG?', ch)));
                 if startsWith(rng, 'LOW') && max(abs([obj.VHigh obj.VLow])) > 2
                     error('ccdShuttle:range', 'CH %d is in the +/-2 V range.', ch);
                 end
             end
             if obj.configured, return; end
             for ch = obj.Channels
-                flt = upper(strtrim(query(c, sprintf('SOUR%d:FILT?', ch))));
+                flt = upper(dac.scpiQuery(sprintf('SOUR%d:FILT?', ch)));
                 if startsWith(flt, 'DC')
                     error('ccdShuttle:filter', ...
                         ['CH %d uses the DC filter (~10 Hz). Select MED or HIGH before loading charge:\n' ...
                          '    setQDACLowPass(qdac, %d, ''HIGH'')'], ch, ch);
                 end
-                slew = str2double(query(c, sprintf('SOUR%d:VOLT:SLEW?', ch)));
+                slew = str2double(dac.scpiQuery(sprintf('SOUR%d:VOLT:SLEW?', ch)));
                 if isfinite(slew) && slew < 2e7
                     warning('ccdShuttle:slew', 'CH %d DC slew rate %.3g V/s also shapes the LIST edges.', ch, slew);
                 end
@@ -1015,27 +1158,19 @@ classdef ccdShuttle < handle
         end
 
         function qdacLoad(obj, V, key)
-            c = obj.DAC.client; N = size(V, 2);
+            dac = obj.DAC; N = size(V, 2);
             upload = ~strcmp(key, obj.loadedKey);
             if ~upload          % cheap guard against LISTs overwritten elsewhere
-                pts = arrayfun(@(ch) str2double(query(c, sprintf('SOUR%d:LIST:POIN?', ch))), obj.Channels);
+                pts = QDACListPoints(dac, obj.Channels);
                 upload = any(pts ~= N);
             end
             if ~upload, return; end
             tUp = tic;
-            [~, ~, endian] = computer;
+            obj.loadedKey = '';             % a failed upload leaves the LISTs undefined
+            obj.qdacArmed = false;
             for k = 1:3
-                ch = obj.Channels(k);
-                u  = single(V(k, :));
-                if endian == 'B', u = swapbytes(u); end              % little-endian binary32
-                pl  = typecast(u, 'uint8'); nb = numel(pl);
-                hdr = sprintf('SOUR%d:LIST:VOLT #%d%d', ch, numel(sprintf('%d', nb)), nb);
-                ccdShuttle.writeRawBytes(c, [uint8(hdr), pl, uint8(10)]);
-                ccdShuttle.qdacErrors(c, sprintf('LIST upload CH %d', ch));
-                if str2double(query(c, sprintf('SOUR%d:LIST:POIN?', ch))) ~= N
-                    obj.loadedKey = '';
-                    error('ccdShuttle:verify', 'CH %d LIST length mismatch.', ch);
-                end
+                % binary32 block, range check, error check, POIN? verify
+                QDACUploadList(dac, obj.Channels(k), V(k, :));
             end
             obj.loadedKey = key;
             obj.qdacArmed = false;
@@ -1045,40 +1180,45 @@ classdef ccdShuttle < handle
         function qdacArm(obj, count, dtUs, full, d)
             % full: (re)write LIST settings, direction, trigger source and mode
             % (needed after arm/ramps). Otherwise only re-INIT (after a run).
-            c = obj.DAC.client;
+            dac = obj.DAC;
             dirs = {'DOWN', '', 'UP'};
+            cl = sprintf('(@%d,%d,%d)', sort(obj.Channels));
+            b = dac.batch();                                          % one TCP send
             if full
-                for ch = obj.Channels
-                    fprintf(c, sprintf('SOUR%d:LIST:DWEL %.9g', ch, dtUs*1e-6));
-                    fprintf(c, sprintf('SOUR%d:LIST:TMOD AUTO', ch));
-                    fprintf(c, sprintf('SOUR%d:LIST:DIR %s', ch, dirs{d+2}));
-                    fprintf(c, sprintf('SOUR%d:LIST:COUN %d', ch, count));
-                    fprintf(c, sprintf('SOUR%d:DC:TRIG:SOUR INT%d', ch, obj.TriggerNumber));
-                    fprintf(c, sprintf('SOUR%d:DC:INIT:CONT OFF', ch));
-                    fprintf(c, sprintf('SOUR%d:DC:MODE LIST', ch));           % no jump until triggered
-                end
-                ccdShuttle.qdacErrors(c, 'LIST configuration');
+                dac.scpiWrite(sprintf('SOUR:LIST:DWEL %.9g,%s', dtUs*1e-6, cl));
+                dac.scpiWrite(['SOUR:LIST:TMOD AUTO,' cl]);
+                dac.scpiWrite(sprintf('SOUR:LIST:DIR %s,%s', dirs{d+2}, cl));
+                dac.scpiWrite(sprintf('SOUR:LIST:COUN %d,%s', count, cl));
+                dac.scpiWrite(['SOUR:DC:DEL 0,' cl]);                 % no start delay left over
+                dac.scpiWrite(sprintf('SOUR:DC:TRIG:SOUR INT%d,%s', obj.TriggerNumber, cl));
+                dac.scpiWrite(['SOUR:DC:INIT:CONT OFF,' cl]);
+                dac.scpiWrite(['SOUR:DC:MODE LIST,' cl]);             % no jump until triggered
+                clear b
+                ccdShuttle.qdacErrors(dac, 'LIST configuration');
                 obj.loadedCount = count;
                 obj.qdacDir = d;
+                b = dac.batch();
             end
-            for ch = obj.Channels, fprintf(c, sprintf('SOUR%d:DC:INIT', ch)); end   % arm
+            dac.scpiWrite(['SOUR:DC:INIT ' cl]);                      % arm
+            clear b
             obj.qdacArmed = true;
         end
 
         function qdacFire(obj, a, d)
-            c = obj.DAC.client;
+            dac = obj.DAC;
+            cl  = sprintf('(@%d,%d,%d)', sort(obj.Channels));
             if ~obj.qdacArmed
                 obj.qdacArm(a.count, a.dtUs, true, d);                        % e.g. after a ramp
-            elseif d ~= obj.qdacDir                                           % 6 writes, no upload
+            elseif d ~= obj.qdacDir                                           % 2 writes, no upload
                 dirs = {'DOWN', '', 'UP'};
-                for ch = obj.Channels
-                    fprintf(c, sprintf('SOUR%d:LIST:DIR %s', ch, dirs{d+2}));
-                    fprintf(c, sprintf('SOUR%d:DC:INIT', ch));
-                end
+                b = dac.batch();
+                dac.scpiWrite(sprintf('SOUR:LIST:DIR %s,%s', dirs{d+2}, cl)); % ends the armed state
+                dac.scpiWrite(['SOUR:DC:INIT ' cl]);                          % so arm again
+                clear b
                 obj.qdacDir = d;
             end
             if obj.CheckBeforeFire                                            % 1 query
-                m = upper(query(c, sprintf('SOUR:DC:MODE? (@%d,%d,%d)', obj.Channels)));
+                m = upper(dac.scpiQuery(['SOUR:DC:MODE? ' cl]));
                 if numel(strfind(m, 'LIST')) < 3
                     obj.qdacArmed = false; obj.armed = [];
                     error('ccdShuttle:modeChanged', ...
@@ -1086,27 +1226,27 @@ classdef ccdShuttle < handle
                         obj.Name, strtrim(m));
                 end
             end
-            fprintf(c, sprintf('TINT %d', obj.TriggerNumber));                % fire all three
+            dac.scpiWrite(sprintf('TINT %d', obj.TriggerNumber));             % fire all three
         end
 
         function r = qdacFinish(obj, pd)
-            c = obj.DAC.client;
+            dac = obj.DAC;
             % NCLeft? reads 0 both when idle and when armed-not-yet-triggered,
             % so sleep through the nominal duration before polling.
             pause(max(0, pd.T - toc(pd.t0)) + 0.002);
-            while str2double(query(c, sprintf('SOUR%d:LIST:NCL?', obj.Channels(1)))) ~= 0
+            while str2double(dac.scpiQuery(sprintf('SOUR%d:LIST:NCL?', obj.Channels(1)))) ~= 0
                 if toc(pd.t0) > pd.T + 5
                     error('ccdShuttle:timeout', 'LISTs still running after %.1f s.', toc(pd.t0));
                 end
                 pause(0.002);
             end
-            e = strtrim(query(c, 'SYST:ERR:ALL?'));
+            e = dac.scpiQuery('SYST:ERR:ALL?');
             if ~startsWith(e, '0')
                 obj.qdacArmed = false; obj.armed = [];
                 error('ccdShuttle:qdacError', 'QDAC error after LIST run:\n  %s', e);
             end
             obj.DAC.channelVoltages(obj.Channels) = pd.vStart;
-            for ch = obj.Channels, fprintf(c, sprintf('SOUR%d:DC:INIT', ch)); end   % re-arm
+            dac.scpiWrite(sprintf('SOUR:DC:INIT (@%d,%d,%d)', sort(obj.Channels)));   % re-arm
             obj.qdacArmed = true;
             r = struct('engine', 'qdac-list', 'pixels', pd.d*pd.count, 'elapsed', toc(pd.t0));
         end
@@ -1158,21 +1298,19 @@ classdef ccdShuttle < handle
             end
         end
 
-        function writeRawBytes(client, bytes)
-            % QDAC.m uses fprintf/query (legacy tcpip/visa): fwrite is limited
-            % to OutputBufferSize per call, so the binary block is chunked.
-            if isa(client, 'tcpclient')
-                write(client, bytes);
-            else
-                n = client.OutputBufferSize;
-                for k = 1:n:numel(bytes)
-                    fwrite(client, bytes(k:min(k+n-1, end)), 'uint8');
-                end
-            end
+        function tf = qdacTriggerFree(dac, n, name)
+            % Free on the QDAC object as well: not its syncTrigger and not held
+            % by anything but a ccdShuttle of the same name (re-run of setupCCDs).
+            o  = dac.QDACTriggerOwner(n);
+            tf = isempty(o) || strcmp(o, ccdShuttle.qdacOwnerLabel(name));
         end
 
-        function qdacErrors(client, context)
-            e = strtrim(query(client, 'SYST:ERR:ALL?'));
+        function s = qdacOwnerLabel(name)
+            s = sprintf('ccdShuttle "%s"', name);
+        end
+
+        function qdacErrors(dac, context)
+            e = dac.scpiQuery('SYST:ERR:ALL?');
             if ~startsWith(e, '0')
                 error('ccdShuttle:qdacError', 'QDAC error after %s:\n  %s', context, e);
             end

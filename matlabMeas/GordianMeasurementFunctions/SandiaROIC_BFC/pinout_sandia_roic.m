@@ -53,6 +53,7 @@ pinout.d5.port = 20; % compensation door for 1st twiddle-sense
 pinout.d5.dwell = 2.2e-3; % 5kOhm + 47nF
 pinout.sense1_l.device = qDAC;
 pinout.sense1_l.port= 5; % sense gate left of twiddle
+pinout.sense1_l.dwell = 20e-3; % 1 MOhm + 1 nF to amplifier gate (1 MOhm to GND)
 pinout.guard1_l.device = baselDAC;
 pinout.guard1_l.port = 6; % left shield from twiddle
 pinout.guard1_l.dwell = 200e-6; % 10kOhm + 2.2nF
@@ -68,17 +69,18 @@ pinout.d6.port = 21;
     
 %% 2nd twiddle-sense
 pinout.phi_v_1.device = baselDAC;
-pinout.phi_v_1.port = 24;
+pinout.phi_v_1.port = 22;
 pinout.phi_v_2.device = baselDAC;
-pinout.phi_v_2.port = 22;
+pinout.phi_v_2.port = 23;
 pinout.phi_v_3.device = baselDAC;
-pinout.phi_v_3.port = 23;
+pinout.phi_v_3.port = 24;
 
 pinout.d7.device = qDAC;
 pinout.d7.port = 9; % compensation door for 2nd twiddle-sense
 pinout.d7.dwell = 2.2e-3; % 5kOhm + 47nF
 pinout.sense2_l.device = qDAC;
 pinout.sense2_l.port = 23;
+pinout.sense2_l.dwell = 20e-3; % 1 MOhm + 1 nF to amplifier gate (1 MOhm to GND)
 pinout.guard2_l.device = baselDAC;
 pinout.guard2_l.port = 17;
 pinout.guard2_l.dwell = 200e-6; % 10kOhm + 2.2nF

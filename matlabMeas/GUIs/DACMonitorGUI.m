@@ -15,6 +15,11 @@ classdef DACMonitorGUI < handle
     %     baselDAC  gate/channel | voltage | status (ON/OFF)         | bandwidth (LBW/HBW)
     %     other     gate/channel | voltage   (e.g. sigDAC)
     %
+    %   baselDAC voltage cell colour (driver with channel-mode tracking):
+    %     white = DAC mode, blue = driven by a RAMP/STEP generator or an AWG
+    %     (writes refused), amber = SYN (values wait for a SYNC), grey = blocked
+    %     by AWG-only mode, red = no readable value / ERR. Hover for details.
+    %
     %   USAGE
     %     gq = DACMonitorGUI('qDAC');                         % name of the variable in base
     %     gq = DACMonitorGUI(qDAC);                           % or the object itself
@@ -98,10 +103,10 @@ classdef DACMonitorGUI < handle
         % ------------------------------------------------------------------
         ROWS_PER_COL = 8
         C_PLAIN  = [0.96 0.96 0.96]
-        C_AMBER  = [1.00 0.84 0.50]     % QDAC LOW range, baselDAC HBW
-        C_BLUE   = [0.72 0.85 1.00]     % QDAC FILTer DC
-        C_GREEN  = [0.75 0.93 0.75]     % QDAC FILTer MED, baselDAC ON
-        C_GREY   = [0.80 0.80 0.80]     % baselDAC OFF
+        C_AMBER  = [1.00 0.84 0.50]     % QDAC LOW range / FILTer DC, baselDAC LBW / SYN mode
+        C_BLUE   = [0.72 0.85 1.00]     % QDAC FILTer MED, baselDAC RMP/AWG mode
+        C_GREEN  = [0.75 0.93 0.75]     % baselDAC ON
+        C_GREY   = [0.80 0.80 0.80]     % defaults (QDAC HIGH, baselDAC HBW), baselDAC OFF
         C_RED    = [1.00 0.70 0.70]     % unknown / error
         C_DUPL   = [1.00 0.90 0.60]     % two gates on one channel
         C_UNLOCK = [1.00 0.62 0.55]     % lock button while settings are editable
@@ -116,7 +121,7 @@ classdef DACMonitorGUI < handle
                 instrumentName = 'qDAC'          % variable name (text) or the DAC object
                 opts.Pinout = []
                 opts.AutoRefresh (1,1) logical = false
-                opts.Period (1,1) double {mustBePositive} = 10
+                opts.Period (1,1) double {mustBePositive} = 2
                 opts.ReadOnOpen = []
             end
             if isobject(instrumentName)
@@ -297,8 +302,9 @@ classdef DACMonitorGUI < handle
             v = dac.channelVoltages;
             for c = channels
                 if c <= numel(v)
-                    app.voltFields(c).Value = v(c);
+                    app.setVoltValue(c, v(c));
                 end
+                app.voltFields(c).BackgroundColor = app.voltColor(dac, c);
                 app.voltFields(c).Tooltip = app.voltTooltip(dac, c);
                 for k = 1:2
                     [txt, bg, tip] = app.attrDisplay(dac, c, k);
@@ -441,6 +447,63 @@ classdef DACMonitorGUI < handle
                 end
                 tip = sprintf('%s\n(cache: target of the last set/ramp)', tip);
             end
+            if strcmp(app.dacClass, 'baselDAC')
+                m = DACMonitorGUI.cellAt(dac, 'channelMode', c);
+                if ~isempty(m)
+                    tip = sprintf('%s\nMode: %s', tip, DACMonitorGUI.modeText(m));
+                end
+                v = dac.channelVoltages;
+                if c <= numel(v) && ~isfinite(v(c))
+                    tip = sprintf('%s\nNo DAC value reported (channel driven by an AWG?)', tip);
+                end
+            end
+        end
+
+        function setVoltValue(app, c, val)
+            % A missing value (NaN: e.g. a channel driven by an AWG) cannot be
+            % relied on to display in a numeric edit field. Show an empty field
+            % where the release supports it; otherwise keep the last number -
+            % the red/blue cell colour and the tooltip mark it as not valid.
+            f = app.voltFields(c);
+            if isfinite(val)
+                f.Value = val;
+                return
+            end
+            if isprop(f, 'AllowEmpty')
+                f.AllowEmpty = 'on';
+                f.Value = [];
+                return
+            end
+            try
+                f.Value = val;
+            catch
+            end
+        end
+
+        function bg = voltColor(app, dac, c)
+            % Voltage cell background: white normally; for a baselDAC whose
+            % driver tracks channel modes, coloured when not in DAC mode.
+            bg = [1 1 1];
+            v = dac.channelVoltages;
+            if c <= numel(v) && ~isfinite(v(c))
+                bg = DACMonitorGUI.C_RED;
+            end
+            if strcmp(app.dacClass, 'baselDAC')
+                switch DACMonitorGUI.cellAt(dac, 'channelMode', c)
+                    case {'RMP', 'AWG'}, bg = DACMonitorGUI.C_BLUE;
+                    case 'SYN',          bg = DACMonitorGUI.C_AMBER;
+                    case '---',          bg = DACMonitorGUI.C_GREY;
+                    case 'ERR',          bg = DACMonitorGUI.C_RED;
+                end
+            end
+        end
+
+        function v = cachedVoltage(app, c)
+            dac = app.getDAC();
+            v = NaN;
+            if c <= numel(dac.channelVoltages)
+                v = dac.channelVoltages(c);
+            end
         end
 
         function setStatus(app, txt)
@@ -551,11 +614,31 @@ classdef DACMonitorGUI < handle
                 return
             end
             gate = app.channelText(c);
-            [what, question] = app.describeChange(c, k, oldVal, newVal);
+            if strcmp(app.dacClass, 'baselDAC')
+                % Fresh mode from the DAC (also updates the cache): no status or
+                % bandwidth change on a channel a RAMP/STEP generator or an AWG
+                % is driving, e.g. a ccdShuttle move or a fast 2D scan.
+                try
+                    m = upper(strtrim(baselDACQueryMode(app.getDAC(), c)));
+                catch ME
+                    src.Value = oldVal;
+                    uialert(app.UIFigure, ME.message, 'Mode not readable');
+                    return
+                end
+                if ~ismember(m, {'DAC', 'SYN'})
+                    src.Value = oldVal;
+                    app.refreshFromCache(c);
+                    uialert(app.UIFigure, sprintf(['%s is in mode %s:\n%s\n\n' ...
+                        'Stop the generator first.'], gate, m, DACMonitorGUI.modeText(m)), ...
+                        'Channel busy', 'Icon', 'warning');
+                    return
+                end
+            end
+            [what, question, okText, extraArgs] = app.describeChange(c, k, oldVal, newVal);
             sel = uiconfirm(app.UIFigure, question, ['Change ' what], ...
-                'Options', {'Change', 'Cancel'}, 'DefaultOption', 2, ...
+                'Options', {okText, 'Cancel'}, 'DefaultOption', 2, ...
                 'CancelOption', 2, 'Icon', 'warning');
-            if ~strcmp(sel, 'Change')
+            if ~strcmp(sel, okText)
                 src.Value = oldVal;
                 return
             end
@@ -565,7 +648,7 @@ classdef DACMonitorGUI < handle
                     case 'QDAC_1',     setQDACRange(dac, c, newVal);
                     case 'QDAC_2',     setQDACLowPass(dac, c, newVal);
                     case 'baselDAC_1', baselDACSetStatus(dac, c, newVal);
-                    case 'baselDAC_2', baselDACSetBandwidth(dac, c, newVal);
+                    case 'baselDAC_2', baselDACSetBandwidth(dac, c, newVal, extraArgs{:});
                 end
                 app.refreshFromCache(c);
                 app.setStatus(sprintf('%s: %s %s -> %s at %s', gate, what, ...
@@ -577,9 +660,12 @@ classdef DACMonitorGUI < handle
             end
         end
 
-        function [what, q] = describeChange(app, c, k, oldVal, newVal)
-            % Name of the setting and a confirmation question with consequences.
+        function [what, q, okText, extraArgs] = describeChange(app, c, k, oldVal, newVal)
+            % Name of the setting, a confirmation question with consequences,
+            % the text of the confirm button and extra arguments for the driver.
             gate = app.channelText(c);
+            okText = 'Change';
+            extraArgs = {};
             switch sprintf('%s_%d', app.dacClass, k)
                 case 'QDAC_1'
                     what = 'range';
@@ -601,13 +687,36 @@ classdef DACMonitorGUI < handle
                     if strcmp(newVal, 'OFF')
                         q = [q sprintf(['\n\nThe output is disconnected and pulled to ' ...
                             'ground via 1 MOhm || 22 nF.'])];
+                    else
+                        v = app.cachedVoltage(c);
+                        if isfinite(v)
+                            q = [q sprintf('\n\nThe output goes from 0 V to its set value, %+.3f V.', v)];
+                        end
                     end
                 case 'baselDAC_2'
                     what = 'bandwidth';
-                    q = sprintf(['Change the bandwidth of %s from %s to %s?\n\n' ...
-                        'To avoid a glitch, a channel that is ON is switched OFF ' ...
-                        'during the change and back ON afterwards - the gate is ' ...
-                        'briefly pulled to ground.'], gate, oldVal, newVal);
+                    dac = app.getDAC();
+                    isOn = strcmp(DACMonitorGUI.cellAt(dac, 'channelStatus', c), 'ON');
+                    v = app.cachedVoltage(c);
+                    if isOn && abs(v) > 1e-3
+                        % The current driver refuses this unless told explicitly.
+                        q = sprintf(['Change the bandwidth of %s from %s to %s?\n\n' ...
+                            'The channel is ON at %+.3f V. It has to be switched OFF for ' ...
+                            'about 0.5 s: the gate is pulled towards 0 V through 1 MOhm || 22 nF ' ...
+                            'and then returns to %+.3f V. Ramp it to 0 V first if that matters.'], ...
+                            gate, oldVal, newVal, v, v);
+                        okText = 'Change anyway';
+                        if isprop(dac, 'channelMode')        % driver with the bandwidth guard
+                            extraArgs = {'AllowAtVoltage', true};
+                        end
+                    elseif isOn
+                        q = sprintf(['Change the bandwidth of %s from %s to %s?\n\n' ...
+                            'The channel is switched OFF for about 0.5 s during the change ' ...
+                            'and back ON afterwards.'], gate, oldVal, newVal);
+                    else
+                        q = sprintf('Change the bandwidth of %s from %s to %s? (The channel is OFF.)', ...
+                            gate, oldVal, newVal);
+                    end
                 otherwise
                     what = 'setting';
                     q = sprintf('Change %s from %s to %s?', gate, oldVal, newVal);
@@ -680,7 +789,10 @@ classdef DACMonitorGUI < handle
             app.titleLabel = uilabel(top, 'Text', sprintf('%s  -  %s', app.dacClass, app.instrumentName), ...
                 'FontSize', 22, 'FontWeight', 'bold', 'Interpreter', 'none');
             idn = '';
-            if isprop(dac, 'identifier'), idn = char(dac.identifier); end
+            if isprop(dac, 'identifier')
+                idn = regexp(char(dac.identifier), '[^\r\n]+', 'match', 'once');  % first line only
+                if isempty(idn), idn = ''; end
+            end
             addr = DACMonitorGUI.endpoint(dac);
             app.infoLabel = uilabel(top, 'Text', strtrim(sprintf('%s   %s', addr, idn)), ...
                 'HorizontalAlignment', 'right', 'FontColor', [0.4 0.4 0.4], 'Interpreter', 'none');
@@ -791,7 +903,8 @@ classdef DACMonitorGUI < handle
                     leg = ['Range: amber = LOW ' char(177) '2 V, grey = HIGH ' char(177) '10 V.   Filter: amber = DC (FIX only, 10 Hz), ' ...
                            'blue = MED (10 kHz), grey = HIGH (230 kHz).   Hover a voltage for slew rate and current range.'];
                 case 'baselDAC'
-                    leg = 'Status: green = ON, grey = OFF.   BW: grey = HBW (100 kHz), amber = LBW (100 Hz).';
+                    leg = ['Status: green = ON, grey = OFF.   BW: grey = HBW (100 kHz), amber = LBW (100 Hz).   ' ...
+                           'Voltage: blue = ramp/AWG running, amber = SYN, grey = AWG-only, red = no value.'];
                 otherwise
                     leg = '';
             end
@@ -896,6 +1009,19 @@ classdef DACMonitorGUI < handle
                         return
                     end
                 end
+            end
+        end
+
+        function s = modeText(m)
+            % Explanation of a baselDAC channel mode (ALL M?).
+            switch m
+                case 'DAC', s = 'DAC (normal)';
+                case 'SYN', s = 'SYN - values are registered and reach the output on the next SYNC';
+                case 'RMP', s = 'RMP - driven by a RAMP/STEP generator, writes refused';
+                case 'AWG', s = 'AWG - driven by an AWG, writes refused';
+                case '---', s = '--- - blocked by AWG-only mode';
+                case 'ERR', s = 'ERR - fault reported by the DAC';
+                otherwise,  s = m;
             end
         end
 

@@ -111,9 +111,9 @@ osc_c = '0'; % oscillator
 % ziDisableEverything(device);
 
 %% Configure the device ready for this experiment.
-% ziDAQ('setInt', ['/' device '/sigins/' in_c '/imp50'], 0);
-% ziDAQ('setInt', ['/' device '/sigins/' in_c '/ac'], 1);
-% ziDAQ('setInt',    ['/' device '/sigins/' in_c '/autorange'], 1);
+ziDAQ('setInt', ['/' device '/sigins/' in_c '/imp50'], 0);
+ziDAQ('setInt', ['/' device '/sigins/' in_c '/ac'], 1);
+ziDAQ('setInt',    ['/' device '/sigins/' in_c '/autorange'], 1);
 ziDAQ('setInt', ['/' device '/sigouts/' out_c '/on'], 1);
 ziDAQ('setDouble', ['/' device '/sigouts/' out_c '/range'], 0.1);
 ziDAQ('setDouble', ['/' device '/sigouts/' out_c '/amplitudes/*'], 0);
@@ -167,7 +167,7 @@ ziDAQ('set', h, 'settling/time', p.Results.settlingtime);
 % defined by settling/inaccuracy.
 ziDAQ('set', h, 'settling/inaccuracy', p.Results.sweep_inaccuracy);
 % Minimum time to record and average data is 10 time constants.
-ziDAQ('set', h, 'averaging/tc', 5);
+ziDAQ('set', h, 'averaging/tc', 10);
 % Minimal number of samples that we want to record and average is 100. Note,
 % the number of samples used for averaging will be the maximum number of
 % samples specified by either averaging/tc or averaging/sample.

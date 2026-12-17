@@ -2,9 +2,9 @@ function setGatesExperiment(pinout, varargin)
 %setMeasGates Set all bias voltages for measuremend1_event of electrons.
 p = inputParser;
 isnonneg = @(x) isnumeric(x) && isscalar(x) && (x > 0);
-p.addParameter('numSteps', 2, isnonneg);
-p.addParameter('vlow', -1, @(x) isnumeric(x) && isscalar(x) && (x < 0));
-p.addParameter('vtm', -2, @(x) isnumeric(x) && isscalar(x) && (x < 0));
+p.addParameter('numSteps', 10, isnonneg);
+p.addParameter('vlow', -2, @(x) isnumeric(x) && isscalar(x) && (x < 0));
+p.addParameter('vtm', -3, @(x) isnumeric(x) && isscalar(x) && (x < 0));
 p.parse(varargin{:});
 
 numSteps = p.Results.numSteps; % rampDACVolts
@@ -17,8 +17,8 @@ rampDACVolts(pinout.filament.device,pinout.filament.port,0,numSteps) % set filam
 % delay(1)
 
 %% Set Sommer-Tanner
-rampDACVolts(pinout.std.device,pinout.std.port,0,numSteps,pinout.std.dwell) % ramp ST-Drive
-rampDACVolts(pinout.sts.device,pinout.sts.port,0,numSteps,pinout.sts.dwell) % ramp ST-Sense
+rampDACVolts(pinout.std.device,pinout.std.port,0,numSteps) % ramp ST-Drive
+rampDACVolts(pinout.sts.device,pinout.sts.port,0,numSteps) % ramp ST-Sense
 rampDACVolts(pinout.stm.device,pinout.stm.port,0,numSteps) % ramp ST-Middle
 
 %% Set 1st CCD
@@ -31,15 +31,15 @@ rampDACVolts(pinout.phi_h1_1.device,pinout.phi_h1_1.port,vlow,numSteps)
 rampDACVolts(pinout.phi_h1_2.device,pinout.phi_h1_2.port,vlow,numSteps)
 rampDACVolts(pinout.phi_h1_3.device,pinout.phi_h1_3.port,vlow,numSteps)
 
-rampDACVolts(pinout.bpg.device,pinout.bpg.port,-2,numSteps) % set bond pad guard
+rampDACVolts(pinout.bpg.device,pinout.bpg.port,-5,numSteps) % set bond pad guard
 
 %% Set 1st twiddle-sense
 rampDACVolts(pinout.d4.device,pinout.d4.port,vlow,numSteps)
-rampDACVolts(pinout.d5.device,pinout.d5.port,-2,numSteps,pinout.d5.dwell) % close door
-rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,numSteps,pinout.guard1_l.dwell) % set left shield back
-rampDACVolts(pinout.twiddle1.device,pinout.twiddle1.port,0,numSteps,pinout.twiddle1.dwell) % set twiddle to 0V
+rampDACVolts(pinout.d5.device,pinout.d5.port,-1,numSteps) % close door
+rampDACVolts(pinout.guard1_l.device,pinout.guard1_l.port,0,numSteps) % set left shield back
+rampDACVolts(pinout.twiddle1.device,pinout.twiddle1.port,0,numSteps) % set twiddle to 0V
 rampDACVolts(pinout.sense1_l.device,pinout.sense1_l.port,0,numSteps)
-rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,-2,numSteps) % set right shield to -2V
+rampDACVolts(pinout.guard1_r.device,pinout.guard1_r.port,-1,numSteps) % set right shield to -2V
 rampDACVolts(pinout.sense1_r.device,pinout.sense1_r.port,vlow,numSteps) % set right sense gate
 rampDACVolts(pinout.d6.device,pinout.d6.port,vlow,numSteps)
 % delay(1)
@@ -51,11 +51,11 @@ rampDACVolts(pinout.phi_v_3.device,pinout.phi_v_3.port,vlow,numSteps)
 % delay(1)
 
 %% Set 2nd twiddle-sense
-rampDACVolts(pinout.d7.device,pinout.d7.port,-2,numSteps,pinout.d7.dwell) % door for compensation of sense 1
-rampDACVolts(pinout.guard2_l.device,pinout.guard2_l.port,0,numSteps,pinout.guard2_l.dwell)
-rampDACVolts(pinout.twiddle2.device,pinout.twiddle2.port,0,numSteps,pinout.twiddle2.dwell)
+rampDACVolts(pinout.d7.device,pinout.d7.port,-1,numSteps) % door for compensation of sense 1
+rampDACVolts(pinout.guard2_l.device,pinout.guard2_l.port,0,numSteps)
+rampDACVolts(pinout.twiddle2.device,pinout.twiddle2.port,0,numSteps)
 rampDACVolts(pinout.sense2_l.device,pinout.sense2_l.port,0,numSteps)
-rampDACVolts(pinout.guard2_r.device,pinout.guard2_r.port,-2,numSteps)
+rampDACVolts(pinout.guard2_r.device,pinout.guard2_r.port,-1,numSteps)
 rampDACVolts(pinout.sense2_r.device,pinout.sense2_r.port,vlow,numSteps)
 rampDACVolts(pinout.d8.device,pinout.d8.port,vlow,numSteps)
 % delay(1)
@@ -72,6 +72,5 @@ rampDACVolts(pinout.trap2.device,pinout.trap2.port,vlow,numSteps)
 rampDACVolts(pinout.trap3.device,pinout.trap3.port,vlow,numSteps)
 rampDACVolts(pinout.trap4.device,pinout.trap4.port,vlow,numSteps)
 
-rampDACVolts(pinout.tm.device,pinout.tm.port,vtm,numSteps,pinout.tm.dwell) % ramp top metal
-delay(1)
+rampDACVolts(pinout.tm.device,pinout.tm.port,vtm,numSteps,20e-3) % ramp top metal
 end

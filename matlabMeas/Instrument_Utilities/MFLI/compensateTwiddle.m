@@ -31,7 +31,7 @@ for i = 1:length(deltaPhases)
     setVal(awg,3,startPhase); % Set phase
     setVal(awg,4,startAmp); % Set amplitude
     
-    [mag,~,~,~] = MFLISweep1D_getSample({'PHAS'},startPhase,stopPhase,deltaPhases(i),mfli_id,awg,3,0, ...
+    [mag,~,~,~] = MFLISweep1D_getSample('PHAS',startPhase,stopPhase,deltaPhases(i),mfli_id,awg,3,0, ...
         'filter_order',1,'time_constant',0.1, 'demod_rate', 10e3);
     
     phases = startPhase:deltaPhases(i):stopPhase;
@@ -39,7 +39,7 @@ for i = 1:length(deltaPhases)
     fprintf('Min. phase setting at %f\n', minValPhase);
     setVal(awg,3,minValPhase); delay(1);
     
-    [mag,~,x,y] = MFLISweep1D_getSample({'Vpp'},startAmp,stopAmp,deltaAmps(i),mfli_id,awg,4,0, ...
+    [mag,~,x,y] = MFLISweep1D_getSample('Vpp',startAmp,stopAmp,deltaAmps(i),mfli_id,awg,4,0, ...
         'filter_order',1,'time_constant',0.1,'demod_rate',10e3);
     
     amps = startAmp:deltaAmps(i):stopAmp;
@@ -53,6 +53,6 @@ for i = 1:length(deltaPhases)
     startAmp = minValAmp - deltaAmps(i);
     stopAmp = minValAmp + deltaAmps(i);
     
-    fprintf(['Parasitics of X = ',num2str(x(find(mag==min(mag)))*1e6),' uVrms and Y = ',num2str(y(find(mag==min(mag)))*1e6),' uVrms remain.\n']);
+    fprintf(['Parasitics of X = ',num2str(x(find(mag==min(mag)))*1e6),' uVrms and Y = ',num2str(y(find(mag==min(mag)))*1e6),' uVrms remain.\n']); 
 end
 end

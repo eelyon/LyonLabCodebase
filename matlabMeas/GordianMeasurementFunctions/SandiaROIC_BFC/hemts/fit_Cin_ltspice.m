@@ -5,18 +5,18 @@
 % - Rewrites ".param Cin=...", runs LTspice in batch mode, minimizes the misfit
 % Requires MATLAB R2016b+ (local functions in scripts).
 
-% clear; clc;
+clear dir; % clc;
 
 %% ---- User settings ------------------------------------------------------
-ltspiceExe = 'C:\Users\Lyon Lab Simulation\AppData\Local\Programs\ADI\LTspice\LTspice.exe';     % check your install path
-workDir    = 'C:\Users\Lyon Lab Simulation\Princeton Dropbox\Gordian Fuchs\GroupDropbox\Gordian\LTSpice\ampifier_roll_off_bfc_20261002';   % folder with template + .inc files
+ltspiceExe = 'C:\Users\ee_lyonlab_j409\AppData\Local\Programs\ADI\LTspice\LTspice.exe';     % check your install path
+workDir    = 'C:\Users\ee_lyonlab_j409\Princeton Dropbox\Tiffany Liu\GroupDropbox\Gordian\LTSpice\ampifier_roll_off_bfc_20261002';   % folder with template + .inc files
 ascFile    = 'roll_off_circuit_bfc_20261002.asc';              % schematic; netlist is regenerated from it
 template   = '';                                               % or set a saved .net here and ascFile = ''
-dataDir = 'C:\Users\Lyon Lab Simulation\Princeton Dropbox\Gordian Fuchs\GroupDropbox\Gordian\Experiments\Sandia2023\SingleElectronSensingShuttling\data_single_electron_shuttling\02_20_26';
-figFile    = 'MFLIFreqSweep_23935.fig';                        % lock-in sweep (in workDir)
+dataDir = 'C:\Users\ee_lyonlab_j409\Documents\GitHub\LyonLabCodebase\matlabMeas\Data\12_09_26';
+figFile    = 'MFLIFreqSweep_1419.fig';                        % lock-in sweep (in workDir)
 outNode    = 'V(out)';
 
-CinBounds_pF   = [2 15];   % search range for Cin (pF)
+CinBounds_pF   = [3 10];   % search range for Cin (pF)
 Vin_pp         = 2e-3;       % drive amplitude (Vpp), same units as the lock-in amplitude
 fitFreeGain    = true;       % true: also fit a constant gain factor (e.g. an amplifier
                              %       not in the LTspice model); false: absolute fit

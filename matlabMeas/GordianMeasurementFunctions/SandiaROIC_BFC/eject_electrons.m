@@ -6,6 +6,6 @@ for i = 1:5
  setGatesExperiment(pinout); delay(5)
 %  sweep1DMeasSR830({'ST'},0,-0.6,-0.05,1,1,{SR830ST},pinout.stm.device,{pinout.stm.port},1);
 end
-setGatesEject(pinout)
-setDACVolts(baselDAC,1:24,0)
-setDACVolts(qDAC,1:24,0)
+% setGatesEject(pinout)
+% setDACVolts(baselDAC,1:24,0)
+% setDACVolts(qDAC,1:24,0)

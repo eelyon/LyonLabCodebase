@@ -9,23 +9,46 @@ classdef QDAC < handle
     %       qdac = QDAC('192.168.8.197', 24, 'qdac');               % Ethernet, port 5025
     %       qdac = QDAC('192.168.8.197', 24, 'qdac', 'SlewRate', 1); % + 1 V/s DC slew limit
     %       qdac = QDAC('COM5', 24, 'qdac');                        % USB-serial, 921600 Bd
+    %       qdac = QDAC('192.168.8.197', 24, 'qdac', 'Transport', 'tcpclient'); % old transport
+    %
+    %   TRANSPORT (Ethernet): a java.net.Socket by default (Nagle off). Change
+    %   note, Dec 2026: tcpclient took ~15 ms per query round trip on Windows,
+    %   java.net.Socket ~0.5 ms (measured). 'Transport','tcpclient' restores
+    %   the previous behaviour. USB-serial always uses serialport.
     %
     %   DC OUTPUTS
     %       QDACSetVoltage(qdac, [1 2 3], [0.1 -0.2 0.5]);  % FIXed mode, immediate
+    %       QDACSetVoltage(qdac, [1 2], [0.3 -0.3], 'Sync', true);  % same 1 us sample
     %       v = QDACGetVoltage(qdac, 1:24);                  % numeric, caller order
     %       QDACRampVoltage(qdac, [1 2], [1 -1], 200, 1e-3, 'Wait', true);
     %       QDACSmoothRampVoltage(qdac, 3, 0.5, 2.0);        % analog ramp, 2 s
     %       QDACSetSlewRate(qdac, 1:24, 1);                  % 1 V/s hardware limit
     %
+    %   DC LIST (one voltage sequence per channel, >= 2 us per point)
+    %       QDACListSetup(qdac, [3 4], V, 'Dwell', 10e-6, 'Count', 5);  % V: 2 x N [V]
+    %       QDACListStart(qdac, [3 4]);                      % synchronised start
+    %       QDACListWait(qdac, [3 4]);
+    %
+    %   FUNCTION GENERATORS (sine / square / triangle; summed with DC and AWG)
+    %       QDACFunctionSetup(qdac, 7, 'SINE', 'Frequency', 1e3, 'Span', 0.1, 'Count', 50);
+    %       QDACGenStart(qdac, 7, 'SINE');   QDACGenWait(qdac, 7, 'SINE');
+    %
     %   CURRENT SENSING
-    %       I = QDACReadCurrent(qdac, 1:8);                  % [A]
-    %       R = QDACLeakageMatrix(qdac, 1:8, 0.01);          % gate-to-gate leakage [Ohm]
+    %       I = QDACReadCurrent(qdac, 1:8);                  % [A], immediate
+    %       QDACCurrentArm(qdac, 1:8, 3, 'Count', 2);        % sample on internal trigger 3
+    %       I = QDACCurrentFetch(qdac, 1:8);                 % cell, one vector per channel
+    %       R = QDACLeakageMatrix(qdac, 1:8, 0.01, 'NPLC', 2);  % gate-to-gate leakage [Ohm]
     %
     %   ARBITRARY WAVEFORM GENERATOR (one per channel, 1 MS/s, traces in [-1,1])
     %       QDACUploadTrace(qdac, 'pulse', y);               % defines + uploads
     %       QDACAWGSetup(qdac, [5 6], 'pulse', 'Scale', 0.2, 'Count', 10);
     %       QDACAWGStart(qdac, [5 6]);                       % synchronised start
     %       QDACAWGWait(qdac, [5 6]);
+    %
+    %   TRIGGERS
+    %       n = QDACAllocateTrigger(qdac, 'my scan');        % reserve a free internal trigger
+    %       QDACSetMarker(qdac, 3, 'DC', 'SSTART', n);       % fire n at every LIST step
+    %       QDACRouteTriggerOut(qdac, 1, n, 'Delay', 2e-6);  % ... and on rear Trigger Out 1
     %
     %   DIAGNOSTICS
     %       QDACSetMonitor(qdac, 7);                         % front-panel monitor SMA -> ch 7
@@ -43,10 +66,22 @@ classdef QDAC < handle
     %   3. A finite DC slew rate is a safety net, not a replacement for
     %      SWEep: an ABORt stops a sweep but NOT a slew-limited transition.
     %   4. All five generators of a channel (DC, sine, square, triangle, AWG)
-    %      are summed. Exceeding the range clips silently; QDACAWGSetup warns
-    %      when the expected peak exceeds the range.
+    %      are summed. Exceeding the range clips silently; QDACAWGSetup and
+    %      QDACFunctionSetup warn when the expected peak exceeds the range.
     %   5. *RST returns all outputs to 0 V in one step. qDACReset ramps to
     %      0 V first unless 'Force' is given.
+    %   6. Firmware 13-1.57 (manual App. A): a value written with
+    %      SOUR:VOLT:TRIG but not yet triggered is APPLIED when the filter is
+    %      switched to or from DC. setQDACLowPass refuses while SOUR:VOLT:TRIG?
+    %      differs from SOUR:VOLT? (also the case mid-slew); 'Sync' updates
+    %      never leave an untriggered value behind. Triggered DC updates do
+    %      not work in FILTer = DC, so 'Sync' refuses such channels.
+    %   7. A LIST jumps to its first value when triggered. QDACListSetup
+    %      warns when that jump exceeds listJumpWarn on a channel without a
+    %      finite DC slew rate.
+    %   8. At most 8 TCP connections per instrument (manual 4.3.1). Clear
+    %      stale QDAC objects - including those still held by ccdShuttle
+    %      objects - or the instrument stops accepting new ones.
     %
     %   References: QDAC-II Compact Command Reference v1.2 (2025),
     %               QDAC-II Compact Operation Manual (2024-10-28).
@@ -58,7 +93,7 @@ classdef QDAC < handle
         IPAddress                       % IP address (Ethernet) or '' for serial
         comPort                         % COM port (serial) or '' for Ethernet
         connectionType                  % 'tcpip' | 'serial'
-        client                          % tcpclient or serialport object
+        client                          % java.net.Socket, tcpclient or serialport object
         name                            % variable name in the base workspace (GUI)
         identifier                      % *IDN? response
         numChannels {mustBeNumeric}     % 24 on the QDAC-II Compact
@@ -74,10 +109,16 @@ classdef QDAC < handle
         verbose        = false          % echo every SCPI line to the console
         settleTolerance = 1e-4          % [V] |readback - target| accepted as settled
         batchWrites    = true           % coalesce consecutive writes into one TCP send
+        listJumpWarn   = 1e-3           % [V] QDACListSetup warns above this start jump
+        forceSweepUp   = false          % also send SOUR:SWE:DIR UP before ramps (the
+                                        % Compact reference does not document SWE:DIR;
+                                        % enable only if SOUR1:SWE:DIR? answers)
     end
 
     properties (SetAccess = private)
         scpiLog = {}                    % last SCPI_LOG_LENGTH commands (debugging)
+        firmware = ''                   % firmware field of *IDN?
+        transport = ''                  % 'java' | 'tcpclient' | 'serialport'
     end
 
     properties (Access = private)
@@ -85,6 +126,11 @@ classdef QDAC < handle
         batchDepth    = 0               % > 0 while inside a batch scope
         traceSizes                      % containers.Map: trace name -> points
         traceMaxAbs                     % containers.Map: trace name -> max|y|
+        triggerOwners                   % containers.Map: internal trigger -> owner label
+        connKey       = ''              % key in the open-connection counter
+        ioJava        = false           % true: client is a java.net.Socket
+        jOut          = []              % java.io.OutputStream of the socket
+        jReader       = []              % java.io.BufferedReader (ISO-8859-1) on its input
     end
 
     properties (Constant)
@@ -104,6 +150,10 @@ classdef QDAC < handle
         SOFT_RAMP_DWELL     = 5e-3      % [s] step period of MATLAB-stepped ramps
         SCPI_LOG_LENGTH     = 50
         SERIAL_BAUD         = 921600
+        MAX_LIST_POINTS     = 2097152
+        MAX_SENSE_COUNT     = 65535     % SENS:COUN; buffer holds 65536 readings
+        MAX_CONNECTIONS     = 8         % concurrent TCP connections (manual 4.3.1)
+        SYNC_OWNER          = 'QDAC sync start'
     end
 
     % =====================================================================
@@ -120,6 +170,13 @@ classdef QDAC < handle
             %     'TcpPort'         5025 (SCPI socket)
             %     'Timeout'         10 s
             %     'Connection'      'auto' | 'tcpip' | 'serial'
+            %     'Transport'       'auto' (default) | 'java' | 'tcpclient'.
+            %                       Ethernet: 'auto' = 'java' (java.net.Socket,
+            %                       Nagle off; Timeout also limits the connect),
+            %                       or tcpclient with a warning if MATLAB has no
+            %                       Java; 'tcpclient' = MATLAB tcpclient as before.
+            %                       Serial: always serialport; 'java' is an error,
+            %                       'tcpclient' is ignored.
             %     'SlewRate'        [] (leave as is) or V/s applied to all channels
             %     'AutoCheckErrors' true
             %     'Verbose'         false
@@ -130,6 +187,7 @@ classdef QDAC < handle
                 opts.TcpPort        (1,1) double = 5025
                 opts.Timeout        (1,1) double {mustBePositive} = 10
                 opts.Connection     (1,:) char {mustBeMember(opts.Connection, {'auto','tcpip','serial'})} = 'auto'
+                opts.Transport      (1,:) char {mustBeMember(opts.Transport, {'auto','java','tcpclient'})} = 'auto'
                 opts.SlewRate       double = []
                 opts.AutoCheckErrors (1,1) logical = true
                 opts.Verbose        (1,1) logical = false
@@ -160,7 +218,24 @@ classdef QDAC < handle
                     obj.IPAddress = address;
                     obj.comPort   = '';
                     try
-                        obj.client = tcpclient(address, opts.TcpPort, 'Timeout', opts.Timeout);
+                        useJava = ~strcmp(opts.Transport, 'tcpclient');
+                        if useJava
+                            try
+                                obj.ioOpenJava(address, opts.TcpPort, opts.Timeout, opts.Timeout);
+                            catch MEj
+                                % No JVM (e.g. R2026b+ without an OpenJDK): 'auto'
+                                % falls back to tcpclient, an explicit 'java' fails.
+                                if ~strcmp(MEj.identifier, 'QDAC:noJava') || strcmp(opts.Transport, 'java')
+                                    rethrow(MEj);
+                                end
+                                warning('QDAC:noJava', '%s Using tcpclient (slower).', MEj.message);
+                                useJava = false;
+                            end
+                        end
+                        if ~useJava
+                            obj.client = tcpclient(address, opts.TcpPort, 'Timeout', opts.Timeout);
+                            obj.transport = 'tcpclient';
+                        end
                     catch ME
                         error('QDAC:noConnection', ...
                             ['Could not open %s:%d.\n  - Check the address shown by ' ...
@@ -169,17 +244,37 @@ classdef QDAC < handle
                              'Original error: %s'], address, opts.TcpPort, ME.message);
                     end
                 case 'serial'
+                    if strcmp(opts.Transport, 'java')
+                        error('QDAC:badTransport', ...
+                            ['''Transport'', ''java'' is for Ethernet only; %s is a serial ' ...
+                             'connection (serialport). Omit ''Transport''.'], address);
+                    end
                     obj.IPAddress = '';
                     obj.comPort   = address;
                     obj.client    = serialport(address, QDAC.SERIAL_BAUD, 'Timeout', opts.Timeout);
+                    obj.transport = 'serialport';
+            end
+            % Count open connections per address: the instrument accepts at
+            % most MAX_CONNECTIONS, and objects held elsewhere (ccdShuttle,
+            % pinout structs) keep theirs open.
+            obj.connKey = upper(address);
+            nOpen = QDAC.connectionCount(obj.connKey, +1);
+            if strcmp(obj.connectionType, 'tcpip') && nOpen > QDAC.MAX_CONNECTIONS / 2
+                warning('QDAC:manyConnections', ...
+                    ['%d QDAC objects in this MATLAB session are connected to %s (instrument ' ...
+                     'limit %d). Old objects stay connected while something still holds them, ' ...
+                     'e.g. ccdShuttle objects: clear those and the old QDAC variables.'], ...
+                    nOpen, address, QDAC.MAX_CONNECTIONS);
             end
             % Commands end in LF; responses (except binary blocks) end in LF.
-            configureTerminator(obj.client, "LF");
+            if ~obj.ioJava, configureTerminator(obj.client, "LF"); end
             pause(0.2);
-            flush(obj.client, "input");
+            obj.ioFlushInput();
 
             % --- identify ------------------------------------------------
             obj.identifier = obj.scpiQuery('*IDN?');
+            idn = strtrim(strsplit(obj.identifier, ','));
+            if numel(idn) >= 4, obj.firmware = idn{4}; end
             fprintf('Connected: %s\n', obj.identifier);
             if ~contains(upper(obj.identifier), 'QDAC-II')
                 warning('QDAC:unexpectedModel', ...
@@ -203,10 +298,13 @@ classdef QDAC < handle
         function delete(obj)
             % DELETE  Release the socket / serial port (called by clear).
             try
-                if ~isempty(obj.client), flush(obj.client, "input"); end
+                if ~isempty(obj.client), obj.ioFlushInput(); end
             catch
             end
-            obj.client = [];
+            if ~isempty(obj.client) && ~isempty(obj.connKey)
+                QDAC.connectionCount(obj.connKey, -1);
+            end
+            obj.ioClose();
         end
 
         function QDACClose(obj)
@@ -243,16 +341,35 @@ classdef QDAC < handle
     %  DC VOLTAGE: SET / GET / RAMP
     % =====================================================================
     methods
-        function QDACSetVoltage(obj, channels, voltages)
+        function QDACSetVoltage(obj, channels, voltages, opts)
             % QDACSETVOLTAGE  Set DC voltages in FIXed mode.
             %   Steps immediately unless a finite slew rate is set
             %   (QDACSetSlewRate), in which case the hardware ramps at that rate.
             %   voltages may be a scalar (applied to all channels).
+            %
+            %   'Sync', true  All channels change on the same 1 us sample.
+            %       Without it the instrument executes one channel after the
+            %       other (manual 6.2), and every distinct value is a separate
+            %       command. Implemented with SOUR:VOLT:TRIG, armed on the
+            %       internal trigger syncTrigger and fired with TINT. Stops a
+            %       running SWEep/LIST on these channels first. Refused for
+            %       FILTer = DC channels (triggered DC values do not work there,
+            %       manual App. A).
+            arguments
+                obj
+                channels
+                voltages
+                opts.Sync (1,1) logical = false
+            end
             [ch, v] = obj.checkChannelsVoltages(channels, voltages);
-            b = obj.batch();    % mode + all values in one TCP send
-            obj.scpiWrite(['SOUR:DC:MODE FIX,' QDAC.chanList(ch)]);
-            obj.writeGrouped('SOUR:VOLT', ch, v);
-            clear b
+            if opts.Sync && numel(ch) > 1
+                obj.syncSetVoltage(ch, v);
+            else
+                b = obj.batch();    % mode + all values in one TCP send
+                obj.scpiWrite(['SOUR:DC:MODE FIX,' QDAC.chanList(ch)]);
+                obj.writeGrouped('SOUR:VOLT', ch, v);
+                clear b
+            end
             obj.channelVoltages(ch) = v;
             obj.finish('QDACSetVoltage');
         end
@@ -266,19 +383,23 @@ classdef QDAC < handle
 
         function QDACRampVoltage(obj, channels, voltages, numSteps, dwell, opts)
             % QDACRAMPVOLTAGE  Staircase ramp from the present voltage to target.
-            %   QDACRampVoltage(qdac, ch, v)                 100 levels, 1 ms each
+            %   QDACRampVoltage(qdac, ch, v)                 100 steps, 1 ms each
             %   QDACRampVoltage(qdac, ch, v, numSteps, dwell, 'Wait', true)
             %
-            %   numSteps  number of voltage LEVELS including start and target
-            %             (= SOUR:SWE:POIN, >= 2): numSteps - 1 increments.
-            %             0 -> 1 V with numSteps = 5 gives 0, 0.25, ..., 1 V.
-            %             Duration numSteps * dwell.
+            %   numSteps  number of INCREMENTS (>= 1). Step size
+            %                 dV = (target - start) / numSteps
+            %             Levels start + k*dV, k = 1 ... numSteps: the first
+            %             increment is applied at once, the target is the last level.
+            %                 0 -> 1 V, numSteps = 2:  0.5, 1.0 V
+            %                 0 -> 1 V, numSteps = 5:  0.2, 0.4, 0.6, 0.8, 1.0 V
+            %             Duration numSteps * dwell. Same convention as
+            %             baselDACRampVoltage.
+            %             Hardware mapping: SWE:STAR = start + dV, SWE:STOP = target,
+            %             SWE:POIN = numSteps  ->  spacing (STOP-STAR)/(POIN-1) = dV.
             %   dwell     time per level [s], 2e-6 ... 36000, rounded to 1 us
             %   'Wait'    block until all channels have settled at the target
             %   'Timeout' [s] for 'Wait' (default: estimated from the ramp)
-            %   Give numSteps and dwell explicitly when using 'Wait'/'Timeout'
-            %   (an optional positional argument cannot be told apart from a
-            %   name in an arguments block).
+            %   Give numSteps and dwell explicitly when using 'Wait'/'Timeout'.
             %
             %   Channels in FILTer = DC cannot run SWEeps; they are stepped from
             %   MATLAB instead (blocking, step period >= SOFT_RAMP_DWELL).
@@ -286,45 +407,59 @@ classdef QDAC < handle
                 obj
                 channels
                 voltages
-                numSteps    (1,1) double {mustBeInteger} = 100
-                dwell       (1,1) double = 1e-3
-                opts.Wait   (1,1) logical = false
+                numSteps     (1,1) double {mustBeInteger, mustBePositive} = 100
+                dwell        (1,1) double = 1e-3
+                opts.Wait    (1,1) logical = true
                 opts.Timeout (1,1) double = NaN
             end
             [ch, v] = obj.checkChannelsVoltages(channels, voltages);
-            if numSteps < 2 || numSteps > QDAC.MAX_SWEEP_POINTS
-                % POINts = 1 only outputs the STARt value and stops (cmd ref).
-                error('QDAC:badNumSteps', 'numSteps must be 2 ... %d (got %d).', ...
+            if numSteps > QDAC.MAX_SWEEP_POINTS
+                error('QDAC:badNumSteps', 'numSteps must be 1 ... %d (got %d).', ...
                     QDAC.MAX_SWEEP_POINTS, numSteps);
             end
-            numPoints = numSteps;       % SWE:POIN counts levels incl. start
             dwell = QDAC.checkDwell(dwell);
-
-            v0   = QDACGetVoltage(obj, ch);          % the only query before the ramp
+        
+            v0 = QDACGetVoltage(obj, ch);                    % [V], the only query before the ramp
+        
+            % --- one increment = a plain jump (no 1-point STEP sweep) -------------
+            if numSteps == 1
+                QDACSetVoltage(obj, ch, v);                  % FIXed mode; honours slew limit
+                if opts.Wait
+                    [tExpected, tTimeout] = obj.estimateRampTime(ch, v0, v, 0);
+                    if ~isnan(opts.Timeout), tTimeout = opts.Timeout; end
+                    QDACWaitForDC(obj, ch, v, tTimeout, tExpected);
+                end
+                return
+            end
+        
+            dV    = (v - v0) / numSteps;                     % [V] increment per channel
+            vStar = v0 + dV;                                 % [V] first level = SWE:STARt
+        
             isDC = strcmp(obj.channelFilter(ch), 'DC');
             chHW = ch(~isDC);
             if ~isempty(chHW)
                 cl = QDAC.chanList(chHW);
-                b = obj.batch();          % whole configuration = one TCP send
-                obj.writeGrouped('SOUR:SWE:STAR', chHW, v0(~isDC));
+                b = obj.batch();                             % whole configuration = one TCP send
+                obj.writeGrouped('SOUR:SWE:STAR', chHW, vStar(~isDC));
                 obj.writeGrouped('SOUR:SWE:STOP', chHW, v(~isDC));
-                obj.scpiWrite(sprintf('SOUR:SWE:POIN %d,%s', numPoints, cl));
+                obj.scpiWrite(sprintf('SOUR:SWE:POIN %d,%s', numSteps, cl));
                 obj.scpiWrite(sprintf('SOUR:SWE:DWEL %s,%s', QDAC.fmtNum(dwell), cl));
                 obj.scpiWrite(['SOUR:SWE:COUN 1,' cl]);
                 obj.scpiWrite(['SOUR:SWE:GEN STEP,' cl]);
+                obj.sweepDefaults(cl);                       % DC:DEL 0 (+ SWE:DIR UP)
                 obj.startDCSweep(chHW);
-                clear b                               % one send; the sweep starts here
+                clear b                                      % one send; the sweep starts here
             end
             tStart = tic;
             if any(isDC)
-                obj.softwareRamp(ch(isDC), v0(isDC), v(isDC), numPoints - 1, ...
+                % softwareRamp already steps k = 1 ... numSteps
+                obj.softwareRamp(ch(isDC), v0(isDC), v(isDC), numSteps, ...
                     max(dwell, QDAC.SOFT_RAMP_DWELL));
             end
             obj.channelVoltages(ch) = v;
-
+        
             if opts.Wait
-                % Errors are checked once, at the end of the wait.
-                [tExpected, tTimeout] = obj.estimateRampTime(ch, v0, v, numPoints * dwell);
+                [tExpected, tTimeout] = obj.estimateRampTime(ch, v0, v, numSteps * dwell);
                 if ~isnan(opts.Timeout), tTimeout = opts.Timeout; end
                 QDACWaitForDC(obj, ch, v, tTimeout, tExpected - toc(tStart));
             else
@@ -360,6 +495,7 @@ classdef QDAC < handle
                 obj.scpiWrite(sprintf('SOUR:SWE:DWEL %s,%s', QDAC.fmtNum(rampTime), cl));
                 obj.scpiWrite(['SOUR:SWE:COUN 1,' cl]);
                 obj.scpiWrite(['SOUR:SWE:GEN ANAL,' cl]);
+                obj.sweepDefaults(cl);
                 obj.startDCSweep(chHW);
                 clear b
             end
@@ -380,12 +516,17 @@ classdef QDAC < handle
         end
 
         function QDACWaitForDC(obj, channels, targets, timeout, expectedTime)
-            % QDACWAITFORDC  Block until sweeps have finished (SWE:NCL? = 0) AND
-            %   the outputs read back within settleTolerance of the targets
-            %   (covers slew-limited transitions that outlast the sweep).
-            %   Leaves the channels in FIXed mode (bumpless per cmd ref).
-            %   expectedTime [s]: remaining ramp time; the first poll is delayed
-            %   by this much so that a normal ramp needs only one poll (2 queries).
+            % QDACWAITFORDC  Block until every output reads back within
+            %   settleTolerance of its target, then put the channels in FIXed
+            %   mode (bumpless per cmd ref).
+            %   expectedTime [s]: remaining ramp time at the call. That time is
+            %   waited first without talking to the instrument (pause() for all
+            %   but the last 20 ms, then a busy-wait), so a normal ramp needs
+            %   ONE readback query. A SWEep ends on its target value, so the
+            %   readback alone shows that it has finished (it may still hold
+            %   its last level for up to one dwell; the output is at the target
+            %   then). DC mode, SWE:NCL? and slew rates are queried only after
+            %   a timeout, for the error message.
             arguments
                 obj
                 channels
@@ -395,22 +536,36 @@ classdef QDAC < handle
             end
             [ch, vT] = obj.checkChannelsVoltages(channels, targets);
             t0 = tic;
-            if expectedTime > 1e-3
-                pause(expectedTime);
-            end
-            pollInterval = min(0.02, max(1e-3, expectedTime / 20));
+            QDAC.waitUntil(t0, expectedTime);
+            pollInterval = min(0.02, max(1e-3, expectedTime / 20));   % [s]
+
             while true
-                ncl = obj.queryNum('SOUR:SWE:NCL?', ch);
-                if all(ncl == 0)
-                    vNow = QDACGetVoltage(obj, ch);
-                    if all(abs(vNow - vT) <= obj.settleTolerance), break; end
-                end
+                vNow = QDACGetVoltage(obj, ch);
+                if all(abs(vNow - vT) <= obj.settleTolerance), break; end
+
                 if toc(t0) > timeout
                     obj.checkErrors('QDACWaitForDC (timeout)');   % configuration error?
+                    vNow   = QDACGetVoltage(obj, ch);              % [V]
+                    err    = abs(vNow - vT);                       % [V]
+                    dcMode = strtrim(obj.queryList('SOUR:DC:MODE?', ch));
+                    swept  = strncmpi(dcMode, 'SWE', 3);
+                    ncl    = nan(size(ch));                        % NaN = not sweeping
+                    if any(swept)
+                        ncl(swept) = obj.queryNum('SOUR:SWE:NCL?', ch(swept));
+                    end
+                    slew = QDACGetSlewRate(obj, ch);               % [V/s]
+                    bad  = err > obj.settleTolerance;
+                    info = arrayfun(@(k) sprintf( ...
+                        ['  ch %2d: target %+.6f V, readback %+.6f V, |err| %.2e V, ' ...
+                         'mode %s, NCL %g, HW slew %g V/s (cache %g)'], ...
+                        ch(k), vT(k), vNow(k), err(k), dcMode{k}, ncl(k), ...
+                        slew(k), obj.channelSlew(ch(k))), ...
+                        find(bad), 'UniformOutput', false);
                     error('QDAC:waitTimeout', ...
-                        'Channels %s did not settle within %.1f s.', mat2str(ch), timeout);
+                        'Channels %s did not settle within %.2f s:\n%s', ...
+                        mat2str(ch(bad)), timeout, strjoin(info, '\n'));
                 end
-                pause(pollInterval);
+                QDAC.waitUntil(tic, pollInterval);
             end
             obj.scpiWrite(['SOUR:DC:MODE FIX,' QDAC.chanList(ch)]);
             obj.finish('QDACWaitForDC');
@@ -592,10 +747,32 @@ classdef QDAC < handle
         function setQDACLowPass(obj, channels, type)
             % SETQDACLOWPASS  'DC' (~10 Hz, 25-bit, FIX only), 'MED' (~10 kHz),
             %   'HIGH' (~300 kHz, default; needed for fast AWG signals).
+            %   Switching to or from DC is refused while SOUR:VOLT:TRIG? differs
+            %   from SOUR:VOLT? on a channel: firmware 13-1.57 applies a pending
+            %   triggered value at the filter switch (manual App. A). The same
+            %   check catches a slew-limited transition that is still running.
             ch = obj.checkChannels(channels);
             t = QDAC.normalizeFilter(type);
             if ~any(strcmp(t, {'DC','MED','HIGH'}))
                 error('QDAC:badFilter', 'Filter must be DC, MED or HIGH (got "%s").', char(type));
+            end
+            cur = cellfun(@QDAC.normalizeFilter, obj.queryList('SOUR:FILT?', ch), ...
+                'UniformOutput', false);
+            sw = ~strcmp(cur, t) & (strcmp(cur, 'DC') | strcmp(t, 'DC'));
+            if any(sw)
+                chk   = ch(sw);
+                vNow  = obj.queryNum('SOUR:VOLT?', chk);
+                vTrig = obj.queryNum('SOUR:VOLT:TRIG?', chk);
+                bad   = ~(abs(vTrig - vNow) <= obj.settleTolerance);   % NaN counts as bad
+                if any(bad)
+                    info = arrayfun(@(k) sprintf('  ch %d: output %+.6f V, VOLT:TRIG %+.6f V', ...
+                        chk(k), vNow(k), vTrig(k)), find(bad), 'UniformOutput', false);
+                    error('QDAC:pendingTrigValue', ...
+                        ['Not switching the filter to/from DC: a pending SOUR:VOLT:TRIG value would ' ...
+                         'be applied (firmware, manual App. A), or the output is still slewing.\n%s\n' ...
+                         'Wait for the slew to end, or write the present value with ' ...
+                         'QDACSetVoltage(qdac, ch, v) first.'], strjoin(info, '\n'));
+                end
             end
             obj.scpiWrite(sprintf('SOUR:FILT %s,%s', t, QDAC.chanList(ch)));
             obj.channelFilter(ch) = {t};
@@ -652,9 +829,10 @@ classdef QDAC < handle
         end
 
         function QDACSetSweepCount(obj, channels, count)
-            % Number of sweep repetitions per trigger; Inf -> -1 (infinite).
+            % Number of sweep repetitions per trigger; Inf -> INF (the DC
+            % generator documents 0 ... 16777215 or INF, not -1).
             ch = obj.checkChannels(channels);
-            obj.scpiWrite(sprintf('SOUR:SWE:COUN %d,%s', QDAC.countArg(count), QDAC.chanList(ch)));
+            obj.scpiWrite(sprintf('SOUR:SWE:COUN %s,%s', QDAC.countStr(count, true), QDAC.chanList(ch)));
             obj.finish('QDACSetSweepCount');
         end
 
@@ -688,7 +866,12 @@ classdef QDAC < handle
         function QDACSetCurrentRange(obj, channels, range)
             % QDACSETCURRENTRANGE  'LOW' (+/-200 nA, high resolution, limited
             %   output bandwidth) | 'HIGH' (+/-10 mA, default). Toggles a relay
-            %   (30-40 ms); preferably done at 0 V.
+            %   (30-40 ms per channel, executed one channel after the other);
+            %   preferably done at 0 V. Returns when the relays have switched
+            %   (*STB? round trip, as in the manual and the QCoDeS driver) plus
+            %   one integration time (APERture), so the next reading does not
+            %   average over the switching transient. After LOW -> HIGH the
+            %   manual advises a few seconds more before precise readings.
             ch = obj.checkChannels(channels);
             r  = QDAC.normalizeRange(range);
             if ~any(strcmp(r, {'LOW','HIGH'}))
@@ -701,7 +884,9 @@ classdef QDAC < handle
                     mat2str(ch(abs(v) > 1e-3)));
             end
             obj.scpiWrite(sprintf('SENS:RANG %s,%s', r, QDAC.chanList(ch)));
-            pause(0.05);
+            obj.scpiQuery('*STB?');                    % returns once all relays have switched
+            aper = obj.queryNum('SENS:APER?', ch);
+            pause(max([aper(:); 0]) + 3e-3);           % manual 5.4.1: >= 3 ms + APERture
             obj.channelCurrentRange(ch) = {r};
             obj.finish('QDACSetCurrentRange');
         end
@@ -730,11 +915,14 @@ classdef QDAC < handle
             % QDACREADCURRENT  Present integrated current [A] per channel, in the
             %   order of 'channels'. Uses READ? (sets the sensor trigger to IMM,
             %   aborts ongoing sensor acquisitions). Assumes SENS:COUN = 1.
+            %   READ? reports the value integrated over the last APERture; wait
+            %   >= 3 ms + APERture after a voltage change (manual 5.4.1).
             ch = obj.checkChannels(channels);
             I  = obj.queryNum('READ?', ch);
             if any(isnan(I))
                 error('QDAC:readCurrent', ...
-                    'Could not parse current readings (is SENS:COUN > 1 on some channel?).');
+                    ['Could not parse current readings (is SENS:COUN > 1 on some channel? ' ...
+                     'QDACCurrentAbort resets it to 1).']);
             end
             I(abs(I) > 1e37) = NaN;   % 9.91e37 = "no measurement" marker
         end
@@ -748,8 +936,13 @@ classdef QDAC < handle
             %   Original voltages are restored even on error / Ctrl-C.
             %
             %   'SettleTime' [s] per step (default 3 x aperture + dV/slew + 10 ms)
+            %   'NPLC'       integration time for the measurement in power-line
+            %                cycles (as the QCoDeS leakage(); default: keep the
+            %                present APERture). The previous APERture is restored.
             %   'Plot'       draw the matrix (default true)
             %
+            %   The baseline current is re-read after every gate returns to its
+            %   voltage, so slow drift does not accumulate along the matrix.
             %   Use small dV (e.g. 10 mV) and the LOW current range for nA-level
             %   resolution. Avoid FILTer = DC (sensor time constant ~minutes).
             arguments
@@ -757,6 +950,7 @@ classdef QDAC < handle
                 channels
                 dV                (1,1) double {mustBeNonzero}
                 opts.SettleTime   (1,1) double = NaN
+                opts.NPLC         double = []
                 opts.Plot         (1,1) logical = true
             end
             ch = obj.checkChannels(channels);
@@ -767,6 +961,21 @@ classdef QDAC < handle
             if any(strcmp(obj.channelFilter(ch), 'DC'))
                 warning('QDAC:leakageDCFilter', ...
                     'FILTer=DC on some channels: current sensor will not settle in time.');
+            end
+            isHigh = strcmp(obj.channelCurrentRange(ch), 'HIGH');
+            if any(isHigh)
+                warning('QDAC:leakageHighRange', ...
+                    ['Channels %s use the HIGH current range (~10 uA resolution). For leakage ' ...
+                     'use LOW, switched at 0 V: QDACSetCurrentRange(qdac, ch, ''LOW'').'], ...
+                    mat2str(ch(isHigh)));
+            end
+            if ~isempty(opts.NPLC)
+                if ~isscalar(opts.NPLC) || ~(opts.NPLC > 0 && opts.NPLC <= 100)
+                    error('QDAC:badNPLC', 'NPLC must be in (0, 100].');
+                end
+                aperOld = obj.queryNum('SENS:APER?', ch);
+                restoreAper = onCleanup(@() obj.writeGrouped('SENS:APER', ch, aperOld));
+                obj.scpiWrite(sprintf('SENS:NPLC %s,%s', QDAC.fmtNum(opts.NPLC), QDAC.chanList(ch)));
             end
             settle = opts.SettleTime;
             if isnan(settle)
@@ -785,6 +994,7 @@ classdef QDAC < handle
                 dI(i, :) = QDACReadCurrent(obj, ch) - I0;
                 QDACSetVoltage(obj, ch(i), v0(i));
                 pause(settle);
+                I0 = QDACReadCurrent(obj, ch);   % fresh baseline for the next gate
             end
             R = abs(dV ./ dI);
             if opts.Plot
@@ -854,8 +1064,8 @@ classdef QDAC < handle
             end
 
             % Long uploads: extend the timeout for the error query that follows.
-            oldTimeout = obj.client.Timeout;
-            obj.client.Timeout = max(oldTimeout, 10 + 4 * numel(y) / 1e6);
+            oldTimeout = obj.ioGetTimeout();
+            obj.ioSetTimeout(max(oldTimeout, 10 + 4 * numel(y) / 1e6));
             restoreTimeout = onCleanup(@() obj.setClientTimeout(oldTimeout)); 
 
             obj.writeBinaryBlock(sprintf('TRAC:DATA "%s",', traceName), y);
@@ -873,11 +1083,18 @@ classdef QDAC < handle
 
         function QDACRemoveAllTraces(obj)
             % QDACREMOVEALLTRACES  Free all trace memory. The instrument refuses
-            %   while a trace is assigned (SOUR:AWG:DEF) to any AWG; in that case
-            %   an empty assignment is tried once (behaviour not documented in the
-            %   Compact command reference - verify on your firmware).
+            %   while a trace is assigned (SOUR:AWG:DEF) to any AWG (cmd ref), so
+            %   AWGs that have one get an empty assignment (SOUR:AWG:DEF "") first.
+            %   AWG:DEF? returns "" for an unassigned AWG (cmd ref); assigning ""
+            %   is not documented - verify on your firmware.
             allCh = QDAC.chanList(1:obj.numChannels);
             obj.scpiWrite(['SOUR:AWG:ABOR ' allCh]);
+            defs = regexprep(obj.queryList('SOUR:AWG:DEF?', 1:obj.numChannels), ...
+                '["\x{201C}\x{201D}\s]', '');
+            assigned = find(~cellfun(@isempty, defs));
+            if ~isempty(assigned)
+                obj.scpiWrite(['SOUR:AWG:DEF "",' QDAC.chanList(assigned)]);
+            end
             obj.scpiWrite('TRAC:REM:ALL');
             resp = obj.scpiQuery('SYST:ERR:ALL?');
             if QDAC.errorCode(resp) ~= 0
@@ -958,7 +1175,7 @@ classdef QDAC < handle
         end
 
         function QDACAWGArm(obj, channels, trigger, opts)
-            % QDACAWGARM  Make AWGs wait for a trigger.
+            % QDACAWGARM  Make AWGs wait for a trigger (= QDACGenArm(..., 'AWG', ...)).
             %   trigger  internal trigger number (1-14), or 'INTn', 'EXTn'
             %            (rear trigger inputs), 'BUS' (*TRG), 'IMM' (start now)
             %   'Continuous'  re-arm after each run (default false)
@@ -967,39 +1184,25 @@ classdef QDAC < handle
                 channels
                 trigger
                 opts.Continuous (1,1) logical = false
+                opts.Owner      char = ''
             end
-            ch  = obj.checkChannels(channels);
-            src = QDAC.triggerSource(trigger);
-            cl  = QDAC.chanList(ch);
-            % Source before CONT ON: CONT ON with IMM would re-trigger endlessly.
-            obj.scpiWrite(['SOUR:AWG:INIT:CONT OFF,' cl]);
-            obj.scpiWrite(sprintf('SOUR:AWG:TRIG:SOUR %s,%s', src, cl));
-            if opts.Continuous
-                obj.scpiWrite(['SOUR:AWG:INIT:CONT ON,' cl]);
-            else
-                obj.scpiWrite(['SOUR:AWG:INIT ' cl]);
-            end
-            obj.finish('QDACAWGArm');
+            QDACGenArm(obj, channels, 'AWG', trigger, 'Continuous', opts.Continuous, ...
+                'Owner', opts.Owner);
         end
 
         function QDACAWGStart(obj, channels)
             % QDACAWGSTART  Start the AWGs on all given channels on the same
             %   sample: arm them on internal trigger obj.syncTrigger, then fire it.
-            ch = obj.checkChannels(channels);
-            QDACAWGArm(obj, ch, obj.syncTrigger);
-            QDACFireTrigger(obj, obj.syncTrigger);
+            QDACGenStart(obj, channels, 'AWG');
         end
 
         function QDACAWGAbort(obj, channels)
-            ch = obj.checkChannels(channels);
-            obj.scpiWrite(['SOUR:AWG:ABOR ' QDAC.chanList(ch)]);
-            obj.finish('QDACAWGAbort');
+            QDACGenAbort(obj, channels, 'AWG');
         end
 
         function n = QDACAWGCyclesLeft(obj, channels)
             % Remaining repetitions (0 = idle or armed-not-triggered, -1 = endless).
-            ch = obj.checkChannels(channels);
-            n  = obj.queryNum('SOUR:AWG:NCL?', ch);
+            n = QDACGenCyclesLeft(obj, channels, 'AWG');
         end
 
         function QDACAWGWait(obj, channels, timeout)
@@ -1009,19 +1212,608 @@ classdef QDAC < handle
                 channels
                 timeout (1,1) double {mustBePositive} = 60
             end
+            QDACGenWait(obj, channels, 'AWG', timeout);
+        end
+    end
+
+    % =====================================================================
+    %  GENERATOR TRIGGERING (all five generators of a channel)
+    % =====================================================================
+    methods
+        function QDACGenArm(obj, channels, generator, trigger, opts)
+            % QDACGENARM  Make a generator wait for a trigger.
+            %   generator  'DC' (SWEep/LIST), 'SINE', 'SQU', 'TRI', 'AWG'
+            %   trigger    internal trigger number (1-14), or 'INTn', 'EXTn'
+            %              (rear trigger inputs 1-4), 'BUS' (*TRG), 'IMM' (now)
+            %   'Continuous'  re-arm after each run (default false). With 'IMM'
+            %                 this re-triggers endlessly (cmd ref).
+            %   'Owner'       label of a trigger reservation you hold
+            %                 (QDACAllocateTrigger): no warning for using it.
+            %   For DC LISTs use QDACListArm, which also selects LIST mode.
+            arguments
+                obj
+                channels
+                generator
+                trigger
+                opts.Continuous (1,1) logical = false
+                opts.Owner      char = ''
+            end
+            ch  = obj.checkChannels(channels);
+            gen = QDAC.generatorKeyword(generator);
+            src = QDAC.triggerSource(trigger);
+            if opts.Continuous && strcmp(src, 'IMM')
+                warning('QDAC:continuousImm', ...
+                    '%s on ch %s: Continuous with IMM re-triggers until aborted.', gen, mat2str(ch));
+            end
+            obj.warnTriggerUse(src, sprintf('the %s generator on ch %s', gen, mat2str(ch)), opts.Owner);
+            obj.armGenerator(ch, gen, src, opts.Continuous);
+            obj.finish('QDACGenArm');
+        end
+
+        function QDACGenStart(obj, channels, generator)
+            % QDACGENSTART  Start one generator on all given channels on the same
+            %   sample: arm on internal trigger syncTrigger, then fire it (one
+            %   TCP send). generator: 'SINE', 'SQU', 'TRI', 'AWG' (or 'DC').
+            ch  = obj.checkChannels(channels);
+            gen = QDAC.generatorKeyword(generator);
+            obj.warnTriggerUse(sprintf('INT%d', obj.syncTrigger), 'the synchronised start', ...
+                QDAC.SYNC_OWNER);
+            b = obj.batch();
+            obj.armGenerator(ch, gen, sprintf('INT%d', obj.syncTrigger), false);
+            obj.scpiWrite(sprintf('TINT %d', obj.syncTrigger));
+            clear b
+            obj.finish('QDACGenStart');
+        end
+
+        function QDACGenAbort(obj, channels, generator)
+            % QDACGENABORT  Stop a generator ('DC', 'SINE', 'SQU', 'TRI', 'AWG' or
+            %   'ALL') and set its INIT:CONT OFF. The DC value stays; running
+            %   SWEeps/LISTs reset to their start; a slew-limited transition
+            %   still completes (cmd ref).
             ch = obj.checkChannels(channels);
+            if strcmpi(strtrim(char(generator)), 'ALL')
+                gen = 'ALL';
+            else
+                gen = QDAC.generatorKeyword(generator);
+            end
+            obj.scpiWrite(sprintf('SOUR:%s:ABOR %s', gen, QDAC.chanList(ch)));
+            if any(strcmp(gen, {'DC', 'ALL'}))
+                obj.channelVoltages(ch) = QDACGetVoltage(obj, ch);
+            end
+            obj.finish('QDACGenAbort');
+        end
+
+        function QDACAbortChannel(obj, channels)
+            % QDACABORTCHANNEL  SOUR:ALL:ABOR - stop all five generators on the
+            %   channels. Current sensors are not touched.
+            QDACGenAbort(obj, channels, 'ALL');
+        end
+
+        function n = QDACGenCyclesLeft(obj, channels, generator)
+            % QDACGENCYCLESLEFT  NCLeft? per channel: remaining repetitions
+            %   including the running one; 0 = idle OR armed-not-yet-triggered;
+            %   -1 = endless (also, wrongly, after ABORt of a COUNt = INF run on
+            %   firmware 13-1.57, manual App. A).
+            %   generator: 'SINE', 'SQU', 'TRI', 'AWG', 'LIST' or 'SWEEP'.
+            ch = obj.checkChannels(channels);
+            n  = obj.queryNum(QDAC.nclStem(generator), ch);
+        end
+
+        function QDACGenWait(obj, channels, generator, timeout)
+            % QDACGENWAIT  Block until the generator has finished on all
+            %   channels (NCLeft? = 0). Returns at once for a generator that is
+            %   armed but not yet triggered (NCLeft? is 0 then, too).
+            %   generator: 'SINE', 'SQU', 'TRI', 'AWG', 'LIST' or 'SWEEP'.
+            arguments
+                obj
+                channels
+                generator
+                timeout (1,1) double {mustBePositive} = 60
+            end
+            ch   = obj.checkChannels(channels);
+            stem = QDAC.nclStem(generator);
+            tag  = lower(regexprep(stem, '^SOUR:(\w+):NCL\?$', '$1'));
             t0 = tic;
             while true
-                n = QDACAWGCyclesLeft(obj, ch);
+                n = obj.queryNum(stem, ch);
                 if any(n < 0)
-                    error('QDAC:awgEndless', 'AWG on %s runs endlessly (COUNt = INF).', mat2str(ch(n < 0)));
+                    error(sprintf('QDAC:%sEndless', tag), ...
+                        '%s on ch %s runs endlessly (COUNt = INF); stop it with QDACGenAbort.', ...
+                        upper(tag), mat2str(ch(n < 0)));
                 end
                 if all(n == 0), break; end
                 if toc(t0) > timeout
-                    error('QDAC:awgTimeout', 'AWG still running after %.1f s.', timeout);
+                    error(sprintf('QDAC:%sTimeout', tag), '%s still running after %.1f s.', ...
+                        upper(tag), timeout);
                 end
                 pause(0.01);
             end
+            obj.finish('QDACGenWait');
+        end
+    end
+
+    % =====================================================================
+    %  FUNCTION GENERATORS (SINE, SQUARE, TRIANGLE)
+    % =====================================================================
+    methods
+        function QDACFunctionSetup(obj, channels, shape, opts)
+            % QDACFUNCTIONSETUP  Configure the sine, square or triangle generator.
+            %   QDACFunctionSetup(qdac, ch, 'SINE', 'Frequency', 1e3, 'Span', 0.2)
+            %   shape        'SINE' | 'SQUARE' | 'TRIANGLE'
+            %   'Frequency'  [Hz]  or  'Period' [s]  (exactly one)
+            %   'Span'       [V] peak-to-peak (required)
+            %   'Offset'     [V] added while running (default 0)
+            %   'Count'      periods per trigger, Inf = endless (default 1)
+            %   'DutyCycle'  [%] 1-99, square and triangle (default 50)
+            %   'Polarity'   'NORM' | 'INV' (default 'NORM')
+            %   'Type'       square only: 'SYMM' | 'POS' | 'NEG' (default 'SYMM')
+            %   'Slew'       [V/s] generator slew limit, Inf = none (default Inf)
+            %   'Delay'      [s] start delay after the trigger (default 0)
+            %   Scalars apply to every channel; vectors give one value per channel.
+            %   Start with QDACGenStart(qdac, ch, shape) or arm with QDACGenArm.
+            %
+            %   Periods are realised in whole microseconds (manual 5.2.2): the
+            %   instrument rounds silently and its query returns the requested
+            %   value, so other periods are warned about here. Triangles need
+            %   >= 4 us and a multiple of 4 us for a clean 50 % shape. The
+            %   output adds to the DC level and clips silently; that is warned.
+            %   Needs FILTer MED or HIGH.
+            arguments
+                obj
+                channels
+                shape
+                opts.Frequency double = []
+                opts.Period    double = []
+                opts.Span      double = []
+                opts.Offset    double = 0
+                opts.Count     double = 1
+                opts.DutyCycle double = 50
+                opts.Polarity  (1,:) char {mustBeMember(opts.Polarity, {'NORM','INV'})} = 'NORM'
+                opts.Type      (1,:) char {mustBeMember(opts.Type, {'SYMM','POS','NEG'})} = 'SYMM'
+                opts.Slew      double = Inf
+                opts.Delay     double = 0
+            end
+            ch  = obj.checkChannels(channels);
+            n   = numel(ch);
+            gen = QDAC.generatorKeyword(shape);
+            if ~any(strcmp(gen, {'SINE', 'SQU', 'TRI'}))
+                error('QDAC:badShape', 'shape must be SINE, SQUARE or TRIANGLE (AWG: QDACAWGSetup).');
+            end
+            if isempty(opts.Frequency) == isempty(opts.Period)
+                error('QDAC:funcTiming', 'Give exactly one of ''Frequency'' or ''Period''.');
+            end
+            if isempty(opts.Span)
+                error('QDAC:funcSpan', 'Give ''Span'' (peak-to-peak volts) explicitly.');
+            end
+            if isempty(opts.Period)
+                f = QDAC.expand(opts.Frequency, n);
+                T = 1 ./ f;
+            else
+                T = QDAC.expand(opts.Period, n);
+            end
+            Tmin = 2e-6;
+            if strcmp(gen, 'TRI'), Tmin = 4e-6; end
+            if any(~isfinite(T) | T < Tmin * (1 - 1e-9) | T > 3600)
+                error('QDAC:funcPeriod', '%s period must be %g us ... 3600 s.', gen, Tmin * 1e6);
+            end
+            span   = QDAC.expand(opts.Span, n);
+            offset = QDAC.expand(opts.Offset, n);
+            duty   = QDAC.expand(opts.DutyCycle, n);
+            slew   = QDAC.expand(opts.Slew, n);
+            delay  = QDAC.expand(opts.Delay, n);
+            count  = arrayfun(@(c) QDAC.countStr(c, false), QDAC.expand(opts.Count, n), ...
+                'UniformOutput', false);
+            if any(duty < 1 | duty > 99), error('QDAC:funcDuty', 'DutyCycle must be 1 ... 99 (percent).'); end
+            if any(~(isinf(slew) | (slew >= QDAC.MIN_SLEW & slew <= QDAC.MAX_SLEW)))
+                error('QDAC:funcSlew', 'Slew must be %g ... %g V/s or Inf.', QDAC.MIN_SLEW, QDAC.MAX_SLEW);
+            end
+            if any(delay < 0 | delay > 3600), error('QDAC:funcDelay', 'Delay must be 0 ... 3600 s.'); end
+            for k = 1:n
+                lim = obj.rangeLimits.(obj.channelRange{ch(k)})(:, ch(k));
+                if span(k) < 0 || span(k) > lim(2) - lim(1)
+                    error('QDAC:funcSpan', 'ch %d: Span must be 0 ... %g V in the %s range.', ...
+                        ch(k), lim(2) - lim(1), obj.channelRange{ch(k)});
+                end
+            end
+            isDC = strcmp(obj.channelFilter(ch), 'DC');
+            if any(isDC)
+                error('QDAC:funcDCFilter', ...
+                    'Channels %s are in FILTer=DC; waveform generators need MED or HIGH.', mat2str(ch(isDC)));
+            end
+            isLowI = strcmp(obj.channelCurrentRange(ch), 'LOW');
+            if any(isLowI)
+                warning('QDAC:funcLowCurrentRange', ...
+                    'Channels %s use the LOW current range: output bandwidth is limited.', mat2str(ch(isLowI)));
+            end
+
+            % --- realisability on the 1 us sample grid ---------------------
+            Tus = T * 1e6;
+            off = abs(Tus - round(Tus)) > 1e-6;
+            if any(off)
+                warning('QDAC:funcPeriodRounded', ...
+                    ['Periods %s us are not whole microseconds; the instrument plays %s us ' ...
+                     '(and reports the requested value).'], mat2str(Tus(off), 6), mat2str(round(Tus(off))));
+            end
+            if any(strcmp(gen, {'SQU', 'TRI'}))
+                firstPart = round(Tus) .* duty / 100;
+                odd = abs(firstPart - round(firstPart)) > 1e-6;
+                if strcmp(gen, 'TRI')
+                    odd = odd | (duty == 50 & mod(round(Tus), 4) ~= 0);
+                end
+                if any(odd)
+                    warning('QDAC:funcShape', ...
+                        ['%s on ch %s: period x duty cycle is not a whole number of us (triangle at ' ...
+                         '50 %%: period not a multiple of 4 us); the shape is distorted (manual 5.2.2).'], ...
+                        gen, mat2str(ch(odd)));
+                end
+            end
+
+            % --- clipping: DC level + generator excursion vs. range --------
+            switch [gen '_' opts.Type]
+                case 'SQU_POS', lo = offset;            hi = offset + span;
+                case 'SQU_NEG', lo = offset - span;     hi = offset;
+                otherwise,      lo = offset - span / 2; hi = offset + span / 2;
+            end
+            for k = 1:n
+                lim = obj.rangeLimits.(obj.channelRange{ch(k)})(:, ch(k));
+                vdc = obj.channelVoltages(ch(k));
+                if vdc + hi(k) > lim(2) || vdc + lo(k) < lim(1)
+                    warning('QDAC:funcClipping', ...
+                        ['ch %d: DC %+.3f V + %s [%+.3f, %+.3f] V exceeds range [%g, %g] V; ' ...
+                         'the output will clip silently.'], ch(k), vdc, gen, lo(k), hi(k), lim(1), lim(2));
+                end
+            end
+
+            cl = QDAC.chanList(ch);
+            b = obj.batch();
+            % Changing a parameter stops a running generator anyway; do it explicitly.
+            obj.scpiWrite(sprintf('SOUR:%s:ABOR %s', gen, cl));
+            if isempty(opts.Period)
+                obj.writeGrouped(sprintf('SOUR:%s:FREQ', gen), ch, f);
+            else
+                obj.writeGrouped(sprintf('SOUR:%s:PER', gen), ch, T);
+            end
+            obj.writeGrouped(sprintf('SOUR:%s:SPAN', gen), ch, span);
+            obj.writeGrouped(sprintf('SOUR:%s:OFFS', gen), ch, offset);
+            obj.writeGrouped(sprintf('SOUR:%s:COUN', gen), ch, count);
+            obj.writeGrouped(sprintf('SOUR:%s:SLEW', gen), ch, slew);
+            obj.writeGrouped(sprintf('SOUR:%s:DEL', gen), ch, delay);
+            obj.scpiWrite(sprintf('SOUR:%s:POL %s,%s', gen, opts.Polarity, cl));
+            if any(strcmp(gen, {'SQU', 'TRI'}))
+                obj.writeGrouped(sprintf('SOUR:%s:DCYC', gen), ch, duty);
+            end
+            if strcmp(gen, 'SQU')
+                obj.scpiWrite(sprintf('SOUR:SQU:TYP %s,%s', opts.Type, cl));
+            end
+            clear b
+            obj.finish('QDACFunctionSetup');
+        end
+    end
+
+    % =====================================================================
+    %  DC LIST (absolute voltage sequences)
+    % =====================================================================
+    methods
+        function QDACUploadList(obj, channel, values)
+            % QDACUPLOADLIST  Load a DC LIST (absolute voltages [V]) on one channel.
+            %   Sent as an IEEE 488.2 binary block of little-endian float32 (as
+            %   the QCoDeS driver's write_floats), then verified with
+            %   SOUR:LIST:POIN?. Values are checked against the channel's present
+            %   range (the instrument refuses out-of-range values too). float32
+            %   keeps ~7 significant digits: < 1 uV at 10 V, below the 20-bit LSB.
+            %   Does not change the DC mode or any LIST setting.
+            ch = obj.checkChannels(channel);
+            if ~isscalar(ch)
+                error('QDAC:listChannel', 'QDACUploadList takes one channel.');
+            end
+            v = double(values(:).');
+            n = numel(v);
+            if n < 1 || n > QDAC.MAX_LIST_POINTS
+                error('QDAC:listLength', 'A LIST holds 1 ... %d points (got %d).', QDAC.MAX_LIST_POINTS, n);
+            end
+            if any(~isfinite(v))
+                error('QDAC:badVoltage', 'LIST voltages must be finite.');
+            end
+            lim = obj.rangeLimits.(obj.channelRange{ch})(:, ch);
+            if any(v < lim(1) | v > lim(2))
+                error('QDAC:voltageRange', ...
+                    'ch %d: LIST values span [%+.6f, %+.6f] V, outside the %s range [%g, %g] V.', ...
+                    ch, min(v), max(v), obj.channelRange{ch}, lim(1), lim(2));
+            end
+            oldTimeout = obj.ioGetTimeout();
+            obj.ioSetTimeout(max(oldTimeout, 10 + 4 * n / 1e6));
+            restoreTimeout = onCleanup(@() obj.setClientTimeout(oldTimeout));
+            obj.writeBinaryBlock(sprintf('SOUR%d:LIST:VOLT ', ch), v);
+            obj.checkErrors(sprintf('QDACUploadList ch %d (%d points)', ch, n));
+            nInst = obj.queryNum('SOUR:LIST:POIN?', ch);
+            if nInst ~= n
+                error('QDAC:listVerify', 'ch %d: the instrument reports %g LIST points, %d were sent.', ...
+                    ch, nInst, n);
+            end
+        end
+
+        function n = QDACListPoints(obj, channels)
+            % QDACLISTPOINTS  Number of points in each channel's LIST (caller order).
+            ch = obj.checkChannels(channels);
+            n  = obj.queryNum('SOUR:LIST:POIN?', ch);
+        end
+
+        function QDACListSetup(obj, channels, V, opts)
+            % QDACLISTSETUP  Load and configure DC LISTs (absolute voltages).
+            %   V             numel(channels) x N, one row per channel, or a
+            %                 vector used for every channel [V]
+            %   'Dwell'       [s] per point, 2e-6 ... 36000, whole us (default 1e-3)
+            %   'Count'       repetitions per trigger, Inf = endless (default 1)
+            %   'Direction'   'UP' | 'DOWN' (play the list backwards; default 'UP')
+            %   'TriggerMode' 'AUTO' (a trigger runs the list) | 'STEP' (a trigger
+            %                 advances one point) (default 'AUTO')
+            %   'Delay'       [s] start delay after the trigger (default 0)
+            %   Stops a running DC SWEep/LIST on the channels. The DC mode is left
+            %   alone: QDACListArm / QDACListStart select LIST, and the output does
+            %   not move before the trigger (cmd ref). Needs FILTer MED or HIGH.
+            %   A trigger makes the output jump to the first played value; that
+            %   jump is warned about (listJumpWarn) unless a DC slew limit is set.
+            arguments
+                obj
+                channels
+                V double
+                opts.Dwell       (1,1) double = 1e-3
+                opts.Count       (1,1) double = 1
+                opts.Direction   (1,:) char {mustBeMember(opts.Direction, {'UP','DOWN'})} = 'UP'
+                opts.TriggerMode (1,:) char {mustBeMember(opts.TriggerMode, {'AUTO','STEP'})} = 'AUTO'
+                opts.Delay       (1,1) double = 0
+            end
+            ch = obj.checkChannels(channels);
+            n  = numel(ch);
+            if isvector(V) && ~(n > 1 && size(V, 1) == n)
+                V = repmat(V(:).', n, 1);
+            elseif size(V, 1) ~= n
+                error('QDAC:listShape', 'V must have one row per channel (%d) or be a vector.', n);
+            end
+            isDC = strcmp(obj.channelFilter(ch), 'DC');
+            if any(isDC)
+                error('QDAC:listDCFilter', ...
+                    'Channels %s are in FILTer=DC: LISTs need MED or HIGH (manual 5.1.3).', mat2str(ch(isDC)));
+            end
+            dwell = QDAC.checkDwell(opts.Dwell);
+            cnt   = QDAC.countStr(opts.Count, true);
+            if opts.Delay < 0 || opts.Delay > 3600
+                error('QDAC:listDelay', 'Delay must be 0 ... 3600 s.');
+            end
+            cl = QDAC.chanList(ch);
+            obj.scpiWrite(['SOUR:DC:ABOR ' cl]);
+            for k = 1:n
+                QDACUploadList(obj, ch(k), V(k, :));
+            end
+            b = obj.batch();
+            obj.scpiWrite(sprintf('SOUR:LIST:DWEL %s,%s', QDAC.fmtNum(dwell), cl));
+            obj.scpiWrite(sprintf('SOUR:LIST:COUN %s,%s', cnt, cl));
+            obj.scpiWrite(sprintf('SOUR:LIST:DIR %s,%s', opts.Direction, cl));
+            obj.scpiWrite(sprintf('SOUR:LIST:TMOD %s,%s', opts.TriggerMode, cl));
+            obj.scpiWrite(sprintf('SOUR:DC:DEL %s,%s', QDAC.fmtNum(opts.Delay), cl));
+            clear b
+
+            if strcmp(opts.Direction, 'UP'), vFirst = V(:, 1).'; else, vFirst = V(:, end).'; end
+            vNow = QDACGetVoltage(obj, ch);
+            obj.ensureSlewCache();
+            jump = abs(vFirst - vNow);
+            bad  = jump > obj.listJumpWarn & ~(obj.channelSlew(ch) < QDAC.MAX_SLEW);
+            if any(bad)
+                warning('QDAC:listJump', ...
+                    ['When triggered, the LIST jumps by %s V on ch %s (no DC slew limit). Ramp to ' ...
+                     'the first value first, or start the list at the present voltage.'], ...
+                    mat2str(jump(bad), 3), mat2str(ch(bad)));
+            end
+            obj.finish('QDACListSetup');
+        end
+
+        function QDACListArm(obj, channels, trigger, opts)
+            % QDACLISTARM  Select LIST mode and wait for a trigger.
+            %   trigger  internal trigger number (1-14), 'INTn', 'EXTn', 'BUS',
+            %            or 'IMM' (start now)
+            %   'Continuous'  re-arm after each run (default false)
+            %   'Owner'       label of a trigger reservation you hold
+            arguments
+                obj
+                channels
+                trigger
+                opts.Continuous (1,1) logical = false
+                opts.Owner      char = ''
+            end
+            ch  = obj.checkChannels(channels);
+            src = QDAC.triggerSource(trigger);
+            obj.warnTriggerUse(src, sprintf('the LIST on ch %s', mat2str(ch)), opts.Owner);
+            b = obj.batch();
+            obj.armDCList(ch, src, opts.Continuous);
+            clear b
+            obj.finish('QDACListArm');
+        end
+
+        function QDACListStart(obj, channels)
+            % QDACLISTSTART  Start the LISTs on all given channels on the same
+            %   sample (arm on syncTrigger + TINT, one TCP send).
+            ch = obj.checkChannels(channels);
+            obj.warnTriggerUse(sprintf('INT%d', obj.syncTrigger), 'the synchronised start', ...
+                QDAC.SYNC_OWNER);
+            b = obj.batch();
+            obj.armDCList(ch, sprintf('INT%d', obj.syncTrigger), false);
+            obj.scpiWrite(sprintf('TINT %d', obj.syncTrigger));
+            clear b
+            obj.finish('QDACListStart');
+        end
+
+        function n = QDACListCyclesLeft(obj, channels)
+            n = QDACGenCyclesLeft(obj, channels, 'LIST');
+        end
+
+        function QDACListWait(obj, channels, timeout)
+            % QDACLISTWAIT  Block until the LISTs have finished; refresh the
+            %   cached voltages. The DC generator stays in LIST mode (re-arm with
+            %   QDACListArm/QDACListStart; QDACSetVoltage returns to FIXed).
+            %   Returns at once for a LIST that is armed but not yet triggered
+            %   (LIST:NCL? reads 0 then, too).
+            arguments
+                obj
+                channels
+                timeout (1,1) double {mustBePositive} = 60
+            end
+            ch = obj.checkChannels(channels);
+            QDACGenWait(obj, ch, 'LIST', timeout);
+            obj.channelVoltages(ch) = QDACGetVoltage(obj, ch);
+        end
+    end
+
+    % =====================================================================
+    %  TRIGGERED CURRENT MEASUREMENT AND TRIGGER BOOKKEEPING
+    % =====================================================================
+    methods
+        function QDACCurrentArm(obj, channels, trigger, opts)
+            % QDACCURRENTARM  Take current readings on a trigger instead of now.
+            %   trigger       internal trigger number, 'INTn', 'EXTn' or 'BUS'
+            %   'Count'       readings per trigger, spaced by APERture (default 1)
+            %   'Delay'       [s] from trigger to reading, rounded to 1/3 ms. After
+            %                 a voltage step use >= 3 ms + APERture (manual 5.4.1).
+            %   'Continuous'  re-arm after every trigger (default true): with a DC
+            %                 SSTART marker on the same trigger, one reading per
+            %                 LIST step (as the QCoDeS Scan2DDiode example).
+            %   'Owner'       label of a trigger reservation you hold
+            %   Arming clears the measurement buffer; read it with
+            %   QDACCurrentFetch. QDACReadCurrent (READ?) aborts armed sensors,
+            %   and needs Count = 1: call QDACCurrentAbort before using it again.
+            arguments
+                obj
+                channels
+                trigger
+                opts.Count      (1,1) double {mustBeInteger, mustBePositive} = 1
+                opts.Delay      (1,1) double {mustBeNonnegative} = 0
+                opts.Continuous (1,1) logical = true
+                opts.Owner      char = ''
+            end
+            ch = obj.checkChannels(channels);
+            cl = QDAC.chanList(ch);
+            if opts.Count > QDAC.MAX_SENSE_COUNT
+                error('QDAC:senseCount', 'Count must be 1 ... %d.', QDAC.MAX_SENSE_COUNT);
+            end
+            if opts.Delay > 3600, error('QDAC:senseDelay', 'Delay must be 0 ... 3600 s.'); end
+            src = QDAC.triggerSource(trigger);
+            if strcmp(src, 'IMM') && opts.Continuous
+                error('QDAC:senseContImm', ...
+                    ['Continuous with IMM takes a reading every 1/3 ms until the 65536-point ' ...
+                     'buffer overflows. Use a trigger, or ''Continuous'', false.']);
+            end
+            obj.warnTriggerUse(src, sprintf('the current sensors on ch %s', mat2str(ch)), opts.Owner);
+            b = obj.batch();
+            obj.scpiWrite(['SENS:ABOR ' cl]);                       % also INIT:CONT OFF
+            obj.scpiWrite(sprintf('SENS:COUN %d,%s', opts.Count, cl));
+            obj.scpiWrite(sprintf('SENS:DEL %s,%s', QDAC.fmtNum(opts.Delay), cl));
+            obj.scpiWrite(sprintf('SENS:TRIG:SOUR %s,%s', src, cl));
+            if opts.Continuous
+                obj.scpiWrite(['SENS:INIT:CONT ON,' cl]);           % OFF -> ON clears the buffer
+            else
+                obj.scpiWrite(['SENS:INIT ' cl]);                   % clears the buffer
+            end
+            clear b
+            obj.finish('QDACCurrentArm');
+        end
+
+        function [I, nPts] = QDACCurrentFetch(obj, channels, opts)
+            % QDACCURRENTFETCH  Readings collected since QDACCurrentArm [A].
+            %   I{k}: row vector for channels(k), oldest first ([] if none).
+            %   nPts: number of readings per channel when queried.
+            %   'Remove'  take them out of the buffer (default true; false
+            %             reads with FETCh? and leaves them).
+            %   9.91e37 ("no reading") becomes NaN. Empty buffers are not read:
+            %   SENS:DATA:REM? and FETCh? raise an error and time out on them
+            %   (cmd ref; the QCoDeS driver works around the same).
+            arguments
+                obj
+                channels
+                opts.Remove (1,1) logical = true
+            end
+            ch   = obj.checkChannels(channels);
+            nPts = obj.queryNum('SENS:DATA:POIN?', ch);
+            I    = cell(1, numel(ch));
+            for k = 1:numel(ch)
+                if ~(nPts(k) > 0)
+                    I{k} = zeros(1, 0);
+                    continue
+                end
+                if opts.Remove
+                    resp = obj.scpiQuery(sprintf('SENS%d:DATA:REM? %d', ch(k), nPts(k)));
+                else
+                    resp = obj.scpiQuery(sprintf('FETC%d?', ch(k)));
+                end
+                x = QDAC.parseNum(strsplit(resp, ','));
+                x(abs(x) > 1e37) = NaN;
+                I{k} = x;
+            end
+        end
+
+        function QDACCurrentAbort(obj, channels)
+            % QDACCURRENTABORT  Stop triggered sensing on the channels and set
+            %   SENS:COUN back to 1, so QDACReadCurrent works again.
+            ch = obj.checkChannels(channels);
+            cl = QDAC.chanList(ch);
+            b = obj.batch();
+            obj.scpiWrite(['SENS:ABOR ' cl]);
+            obj.scpiWrite(['SENS:COUN 1,' cl]);
+            clear b
+            obj.finish('QDACCurrentAbort');
+        end
+
+        function n = QDACAllocateTrigger(obj, owner)
+            % QDACALLOCATETRIGGER  Reserve the lowest free internal trigger.
+            %   Reservations are bookkeeping in this object (the instrument has
+            %   none; the QCoDeS driver keeps a similar pool). Arming or marker
+            %   commands on a trigger reserved by someone else warn, unless
+            %   'Owner' names the holder. syncTrigger is reserved for the
+            %   synchronised starts (QDACGenStart, QDACListStart, 'Sync').
+            arguments
+                obj
+                owner (1,:) char
+            end
+            M = obj.triggerMap();
+            for n = 1:QDAC.N_INTERNAL_TRIGGERS
+                if ~isKey(M, n)
+                    M(n) = owner; %#ok<NASGU>  (containers.Map is a handle)
+                    return
+                end
+            end
+            error('QDAC:noFreeTrigger', 'All %d internal triggers are reserved:\n%s', ...
+                QDAC.N_INTERNAL_TRIGGERS, obj.triggerTable());
+        end
+
+        function QDACReserveTrigger(obj, n, owner)
+            % QDACRESERVETRIGGER  Reserve internal trigger n for 'owner'. Error if
+            %   another owner holds it; re-reserving your own is a no-op.
+            arguments
+                obj
+                n (1,1) double
+                owner (1,:) char
+            end
+            QDAC.checkInternalTrigger(n);
+            M = obj.triggerMap();
+            if isKey(M, n) && ~strcmp(M(n), owner)
+                error('QDAC:triggerReserved', 'Internal trigger %d is reserved by "%s".', n, M(n));
+            end
+            M(n) = owner; %#ok<NASGU>
+        end
+
+        function QDACReleaseTrigger(obj, n)
+            % QDACRELEASETRIGGER  Drop the reservation of internal trigger n.
+            QDAC.checkInternalTrigger(n);
+            if n == obj.syncTrigger
+                error('QDAC:releaseSync', ...
+                    'Trigger %d is syncTrigger; assign another number to qdac.syncTrigger instead.', n);
+            end
+            M = obj.triggerMap();
+            if isKey(M, n), remove(M, n); end
+        end
+
+        function owner = QDACTriggerOwner(obj, n)
+            % QDACTRIGGEROWNER  Holder of internal trigger n ('' if free).
+            M = obj.triggerMap();
+            if isKey(M, n), owner = M(n); else, owner = ''; end
         end
     end
 
@@ -1042,14 +1834,30 @@ classdef QDAC < handle
             obj.finish('QDACBusTrigger');
         end
 
-        function QDACSetMarker(obj, channels, generator, marker, n)
+        function QDACSetMarker(obj, channels, generator, marker, n, opts)
             % QDACSETMARKER  Pair a generator marker with internal trigger n
             %   (0 = unpair). generator: 'DC','SINE','SQU','TRI','AWG'.
             %   marker: 'START','END','PSTART','PEND', and for DC 'SSTART','SEND'.
+            %   A marker fires its trigger for EVERY generator armed on it:
+            %   pairing with a trigger reserved by someone else (e.g. a
+            %   ccdShuttle) warns, unless 'Owner' names the holder. Unpair (n = 0)
+            %   when done: a forgotten marker keeps firing on later ramps.
+            arguments
+                obj
+                channels
+                generator
+                marker
+                n (1,1) double
+                opts.Owner char = ''
+            end
             ch  = obj.checkChannels(channels);
             gen = QDAC.generatorKeyword(generator);
             mk  = QDAC.markerKeyword(marker, gen);
-            if n ~= 0, QDAC.checkInternalTrigger(n); end
+            if n ~= 0
+                QDAC.checkInternalTrigger(n);
+                obj.warnTriggerUse(sprintf('INT%d', n), ...
+                    sprintf('the %s %s marker on ch %s', gen, mk, mat2str(ch)), opts.Owner);
+            end
             for c = ch   % marker commands take no channel list
                 obj.scpiWrite(sprintf('SOUR%d:%s:MARK:%s %d', c, gen, mk, n));
             end
@@ -1163,6 +1971,7 @@ classdef QDAC < handle
             end
             ch = 1:obj.numChannels;
             D.identifier = obj.identifier;
+            D.firmware   = obj.firmware;
             D.errors     = obj.scpiQuery('SYST:ERR:ALL?');
             D.temperatureC = nan(3, 3);   % rows: board (ch 1-8, 9-16, 17-24); cols: left/mid/right
             for b = 1:3
@@ -1172,9 +1981,11 @@ classdef QDAC < handle
             end
             D.monitorChannel = QDACQueryMonitor(obj);
             D.traces = QDACTraceCatalog(obj);
+            D.triggers = obj.triggerTable();
 
             Channel   = ch.';
             Mode      = obj.queryList('SOUR:DC:MODE?', ch).';
+            DCTrig    = obj.queryList('SOUR:DC:TRIG:SOUR?', ch).';   % armed LISTs show INTn
             Range     = cellfun(@QDAC.normalizeRange,  obj.queryList('SOUR:RANG?', ch), 'UniformOutput', false).';
             Filter    = cellfun(@QDAC.normalizeFilter, obj.queryList('SOUR:FILT?', ch), 'UniformOutput', false).';
             CurrRange = cellfun(@QDAC.normalizeRange,  obj.queryList('SENS:RANG?', ch), 'UniformOutput', false).';
@@ -1187,7 +1998,7 @@ classdef QDAC < handle
             end
             AWGTrace  = regexprep(obj.queryList('SOUR:AWG:DEF?', ch), '"', '').';
             AWGCycles = obj.queryNum('SOUR:AWG:NCL?', ch).';
-            D.channels = table(Channel, Mode, Range, Filter, CurrRange, Slew_Vps, ...
+            D.channels = table(Channel, Mode, DCTrig, Range, Filter, CurrRange, Slew_Vps, ...
                 Voltage_V, Current_A, AWGTrace, AWGCycles);
 
             obj.channelRange  = Range.';
@@ -1200,6 +2011,7 @@ classdef QDAC < handle
                 fprintf('Error queue : %s\n', D.errors);
                 fprintf('Monitor     : channel %d\n', D.monitorChannel);
                 fprintf('Traces      : %s\n', strjoin(D.traces, ', '));
+                fprintf('Reserved INT: %s\n', strrep(D.triggers, sprintf('\n'), '; '));
                 fprintf('Board temps : %s degC (max %.1f)\n', ...
                     mat2str(round(D.temperatureC, 1)), max(D.temperatureC(:)));
                 disp(D.channels);
@@ -1224,7 +2036,7 @@ classdef QDAC < handle
             if obj.batchWrites && obj.batchDepth > 0
                 obj.pendingWrites{end+1} = cmd;
             else
-                writeline(obj.client, cmd);
+                obj.ioWriteLine(cmd);
             end
         end
 
@@ -1235,7 +2047,7 @@ classdef QDAC < handle
             if isempty(obj.pendingWrites), return; end
             payload = [strjoin(obj.pendingWrites, char(10)) char(10)];
             obj.pendingWrites = {};
-            write(obj.client, uint8(payload), "uint8");
+            obj.ioWriteBytes(uint8(payload));
         end
 
         function c = batch(obj)
@@ -1312,11 +2124,11 @@ classdef QDAC < handle
             %   Queued batch writes are sent first, preserving command order.
             cmd = char(cmd);
             obj.flushWrites();
-            flush(obj.client, "input");
+            obj.ioFlushInput();
             obj.logCommand(cmd);
             if obj.verbose, fprintf('>> %s\n', cmd); end
-            writeline(obj.client, cmd);
-            resp = readline(obj.client);
+            obj.ioWriteLine(cmd);
+            resp = obj.ioReadLine();
             if isempty(resp) || ismissing(resp)
                 error('QDAC:timeout', ['No response to "%s". If this was a bad command ' ...
                     'the instrument queues an error instead of answering; check ' ...
@@ -1342,6 +2154,109 @@ classdef QDAC < handle
     %  PRIVATE HELPERS
     % =====================================================================
     methods (Access = private)
+        function armGenerator(obj, ch, gen, src, continuous)
+            % INIT:CONT OFF first: CONT ON with IMM would re-trigger at once.
+            cl = QDAC.chanList(ch);
+            b = obj.batch();
+            obj.scpiWrite(sprintf('SOUR:%s:INIT:CONT OFF,%s', gen, cl));
+            obj.scpiWrite(sprintf('SOUR:%s:TRIG:SOUR %s,%s', gen, src, cl));
+            if continuous
+                obj.scpiWrite(sprintf('SOUR:%s:INIT:CONT ON,%s', gen, cl));
+            else
+                obj.scpiWrite(sprintf('SOUR:%s:INIT %s', gen, cl));
+            end
+            clear b
+        end
+
+        function armDCList(obj, ch, src, continuous)
+            % Trigger source before LIST mode before INIT; LIST mode does not
+            % move the output until the trigger (cmd ref, DC:MODE notes).
+            cl = QDAC.chanList(ch);
+            obj.scpiWrite(['SOUR:DC:INIT:CONT OFF,' cl]);
+            obj.scpiWrite(sprintf('SOUR:DC:TRIG:SOUR %s,%s', src, cl));
+            obj.scpiWrite(['SOUR:DC:MODE LIST,' cl]);
+            if continuous
+                obj.scpiWrite(['SOUR:DC:INIT:CONT ON,' cl]);
+            else
+                obj.scpiWrite(['SOUR:DC:INIT ' cl]);
+            end
+        end
+
+        function sweepDefaults(obj, cl)
+            % Settings a ramp relies on but does not otherwise write: no start
+            % delay left by another program (QCoDeS writes DC:DEL for every
+            % sweep), and optionally an explicit UP direction.
+            obj.scpiWrite(['SOUR:DC:DEL 0,' cl]);
+            if obj.forceSweepUp
+                obj.scpiWrite(['SOUR:SWE:DIR UP,' cl]);
+            end
+        end
+
+        function syncSetVoltage(obj, ch, v)
+            % FIXed-mode values via SOUR:VOLT:TRIG, applied by one TINT.
+            isDC = strcmp(obj.channelFilter(ch), 'DC');
+            if any(isDC)
+                error('QDAC:syncDCFilter', ...
+                    ['Channels %s are in FILTer=DC, where triggered DC values do not work ' ...
+                     '(manual App. A). Use MED/HIGH, or set them without ''Sync''.'], mat2str(ch(isDC)));
+            end
+            obj.warnTriggerUse(sprintf('INT%d', obj.syncTrigger), 'the synchronised DC update', ...
+                QDAC.SYNC_OWNER);
+            cl  = QDAC.chanList(ch);
+            src = sprintf('INT%d', obj.syncTrigger);
+            % Built completely before anything is queued: a failure between
+            % SOUR:VOLT:TRIG and TINT must not leave untriggered values behind
+            % (they would be applied at the next filter switch, App. A).
+            cmds = [{['SOUR:DC:ABOR ' cl], ['SOUR:DC:MODE FIX,' cl], ...
+                     sprintf('SOUR:DC:TRIG:SOUR %s,%s', src, cl)}, ...
+                    QDAC.groupedCommands('SOUR:VOLT:TRIG', ch, v), ...
+                    {['SOUR:DC:INIT ' cl], sprintf('TINT %d', obj.syncTrigger), ...
+                     ['SOUR:DC:TRIG:SOUR IMM,' cl]}];
+            b = obj.batch();
+            for k = 1:numel(cmds), obj.scpiWrite(cmds{k}); end
+            clear b
+        end
+
+        function M = triggerMap(obj)
+            % Reservation map; created lazily (objects from older class
+            % versions get [] for new properties). Keeps syncTrigger reserved.
+            if isempty(obj.triggerOwners) || ~isa(obj.triggerOwners, 'containers.Map')
+                obj.triggerOwners = containers.Map('KeyType', 'double', 'ValueType', 'char');
+            end
+            M = obj.triggerOwners;
+            k = cell2mat(keys(M));
+            for j = k(:).'
+                if strcmp(M(j), QDAC.SYNC_OWNER) && j ~= obj.syncTrigger, remove(M, j); end
+            end
+            if ~isKey(M, obj.syncTrigger)
+                M(obj.syncTrigger) = QDAC.SYNC_OWNER;
+            elseif ~strcmp(M(obj.syncTrigger), QDAC.SYNC_OWNER)
+                warning('QDAC:syncTriggerTaken', ...
+                    'syncTrigger %d is also reserved by "%s".', obj.syncTrigger, M(obj.syncTrigger));
+            end
+        end
+
+        function t = triggerTable(obj)
+            M = obj.triggerMap();
+            k = sort(cell2mat(keys(M)));
+            t = strjoin(arrayfun(@(j) sprintf('INT%d: %s', j, M(j)), k, 'UniformOutput', false), ...
+                sprintf('\n'));
+        end
+
+        function warnTriggerUse(obj, src, what, owner)
+            % Warn when an internal trigger held by another owner is used.
+            tok = regexp(src, '^INT(\d+)$', 'tokens', 'once');
+            if isempty(tok), return; end
+            n = str2double(tok{1});
+            holder = QDACTriggerOwner(obj, n);
+            if ~isempty(holder) && ~strcmp(holder, owner)
+                warning('QDAC:triggerShared', ...
+                    ['Internal trigger %d is reserved by "%s"; %s will respond to it as well ' ...
+                     '(every source of that trigger starts both). QDACAllocateTrigger gives a ' ...
+                     'free one; pass ''Owner'' if the reservation is yours.'], n, holder, what);
+            end
+        end
+
         function ensureSlewCache(obj)
             % Fill channelSlew from the instrument if it is missing or the
             % wrong size. Happens for objects created before the property
@@ -1362,7 +2277,158 @@ classdef QDAC < handle
         end
 
         function setClientTimeout(obj, t)
-            if ~isempty(obj.client), obj.client.Timeout = t; end
+            if ~isempty(obj.client), obj.ioSetTimeout(t); end
+        end
+
+        % ---------------- transport: all I/O on obj.client ----------------
+        % ioJava true: obj.client is a java.net.Socket (jOut / jReader hold
+        % its streams); otherwise a tcpclient or serialport, used as before.
+        % Objects created before these properties existed hold a tcpclient
+        % and have ioJava = false or [] (both false in 'if'), so they keep
+        % using the tcpclient branch.
+
+        function ioOpenJava(obj, address, port, timeout, connectTimeout)
+            % Connect a java.net.Socket (Nagle off). The reader decodes
+            % ISO-8859-1, i.e. one char per byte.
+            try
+                s = java.net.Socket();
+            catch ME
+                error('QDAC:noJava', 'Java is not available in this MATLAB session (%s).', ...
+                    obj.javaErrorText(ME));
+            end
+            try
+                s.connect(java.net.InetSocketAddress(address, port), ...
+                    int32(max(1, round(1000 * connectTimeout))));
+                s.setTcpNoDelay(true);
+                s.setSoTimeout(int32(max(1, round(1000 * timeout))));
+                out = s.getOutputStream();
+                rdr = java.io.BufferedReader(java.io.InputStreamReader( ...
+                    s.getInputStream(), 'ISO-8859-1'));
+            catch ME
+                try
+                    s.close();
+                catch
+                end
+                error('QDAC:javaSocket', '%s', obj.javaErrorText(ME));
+            end
+            obj.client    = s;
+            obj.jOut      = out;
+            obj.jReader   = rdr;
+            obj.ioJava    = true;
+            obj.transport = 'java';
+        end
+
+        function ioWriteLine(obj, cmd)
+            % Send cmd + LF.
+            if obj.ioJava
+                obj.ioWriteBytes([uint8(char(cmd)) uint8(10)]);
+            else
+                writeline(obj.client, cmd);
+            end
+        end
+
+        function ioWriteBytes(obj, bytes)
+            % Send a uint8 row vector as it is (bytes > 127 included).
+            if obj.ioJava
+                try
+                    obj.jOut.write(typecast(bytes, 'int8'));
+                    obj.jOut.flush();
+                catch ME
+                    obj.ioJavaError(ME, 'write');
+                end
+            else
+                write(obj.client, bytes, "uint8");
+            end
+        end
+
+        function resp = ioReadLine(obj)
+            % One response line without its terminator, as a string; [] on
+            % timeout (as readline returns). End of stream or a socket error
+            % throws QDAC:linkError.
+            if obj.ioJava
+                try
+                    line = obj.jReader.readLine();
+                catch ME
+                    if contains(ME.message, 'SocketTimeout')
+                        resp = [];
+                        return
+                    end
+                    obj.ioJavaError(ME, 'read');
+                end
+                % MATLAB may hand back a java.lang.String object instead of a
+                % char (seen on the lab PC, Dec 2026): convert explicitly.
+                % Java null arrives as [] (numeric): the instrument closed the link.
+                if isnumeric(line)
+                    error('QDAC:linkError', ...
+                        'The connection to %s was closed by the instrument.', obj.IPAddress);
+                end
+                resp = string(char(line));
+            else
+                resp = readline(obj.client);
+            end
+        end
+
+        function ioFlushInput(obj)
+            % Discard unread input.
+            if obj.ioJava
+                try
+                    n = 0;
+                    while obj.jReader.ready() && n < 1e6
+                        obj.jReader.read();
+                        n = n + 1;
+                    end
+                catch ME
+                    obj.ioJavaError(ME, 'flush');
+                end
+            else
+                flush(obj.client, "input");
+            end
+        end
+
+        function t = ioGetTimeout(obj)
+            % Read timeout [s].
+            if obj.ioJava
+                t = double(obj.client.getSoTimeout()) / 1000;
+            else
+                t = obj.client.Timeout;
+            end
+        end
+
+        function ioSetTimeout(obj, t)
+            % Read timeout [s]. For the Java socket it applies to each
+            % blocking read of the socket.
+            if obj.ioJava
+                obj.client.setSoTimeout(int32(max(1, round(1000 * t))));
+            else
+                obj.client.Timeout = t;
+            end
+        end
+
+        function ioClose(obj)
+            % Release the connection. A tcpclient / serialport closes when
+            % its last reference goes (as before); the socket is closed here.
+            if isequal(obj.ioJava, true) && ~isempty(obj.client)
+                try
+                    obj.client.close();
+                catch
+                end
+            end
+            obj.client  = [];
+            obj.jOut    = [];
+            obj.jReader = [];
+        end
+
+        function ioJavaError(obj, ME, what)
+            % Re-throw a Java I/O exception as QDAC:linkError.
+            error('QDAC:linkError', 'Socket %s to %s failed: %s', ...
+                what, obj.IPAddress, obj.javaErrorText(ME));
+        end
+
+        function txt = javaErrorText(~, ME)
+            % The "java....Exception: ..." line of a Java error, else the message.
+            txt = ME.message;
+            tok = regexp(txt, '(java\.[\w\.$]*(Exception|Error)[^\r\n]*)', 'tokens', 'once');
+            if ~isempty(tok), txt = tok{1}; end
         end
 
         function finish(obj, context)
@@ -1381,16 +2447,9 @@ classdef QDAC < handle
         function writeGrouped(obj, stem, channels, values)
             % One command per distinct value, with a channel list.
             % 'values' is numeric or a cellstr, scalar or one per channel.
-            if isnumeric(values)
-                values = QDAC.expand(values, numel(channels));
-                strs = arrayfun(@QDAC.fmtNum, values, 'UniformOutput', false);
-            else
-                strs = cellstr(values);
-                if isscalar(strs), strs = repmat(strs, 1, numel(channels)); end
-            end
-            [u, ~, idx] = unique(strs);
-            for k = 1:numel(u)
-                obj.scpiWrite(sprintf('%s %s,%s', stem, u{k}, QDAC.chanList(channels(idx == k))));
+            cmds = QDAC.groupedCommands(stem, channels, values);
+            for k = 1:numel(cmds)
+                obj.scpiWrite(cmds{k});
             end
         end
 
@@ -1425,7 +2484,7 @@ classdef QDAC < handle
             obj.flushWrites();
             obj.logCommand(sprintf('%s%s<%d float32>', prefix, header, numel(values)));
             if obj.verbose, fprintf('>> %s%s<%d float32>\n', prefix, header, numel(values)); end
-            write(obj.client, [uint8([prefix header]) payload uint8(10)], "uint8");
+            obj.ioWriteBytes([uint8([prefix header]) payload uint8(10)]);
         end
 
         function startDCSweep(obj, ch)
@@ -1567,6 +2626,18 @@ classdef QDAC < handle
             end
         end
 
+        function waitUntil(t0, T)
+            % WAITUNTIL  Return when toc(t0) >= T [s]. pause() for all but the
+            %   last 20 ms (MATLAB stays responsive on long waits), then a
+            %   busy-wait: pause() resolution on Windows is ~15 ms.
+            rest = T - toc(t0);
+            if rest > 0.02
+                pause(rest - 0.02);
+            end
+            while toc(t0) < T
+            end
+        end
+
         function d = checkDwell(d)
             % Dwell / ramp time: 2 us ... 36000 s, rounded to whole microseconds
             % (non-integer multiples give uneven steps, cmd ref).
@@ -1583,6 +2654,58 @@ classdef QDAC < handle
             elseif c < 1 || mod(c, 1) ~= 0 || c > 16777215
                 error('QDAC:badCount', 'Count must be an integer 1 ... 16777215 or Inf.');
             end
+        end
+
+        function s = countStr(c, isDC)
+            % COUNTSTR  Repetition count as SCPI text. Endless is INF for the DC
+            %   generator (SWEep/LIST: 0 ... 2^24-1 or INF) and -1 for the
+            %   waveform generators, as each is documented.
+            c = QDAC.countArg(c);
+            if c == -1 && isDC
+                s = 'INF';
+            else
+                s = sprintf('%d', c);
+            end
+        end
+
+        function cmds = groupedCommands(stem, channels, values)
+            % One SCPI command per distinct value, each with its channel list.
+            if isnumeric(values)
+                values = QDAC.expand(values, numel(channels));
+                strs = arrayfun(@QDAC.fmtNum, values, 'UniformOutput', false);
+            else
+                strs = cellstr(values);
+                if isscalar(strs), strs = repmat(strs, 1, numel(channels)); end
+            end
+            [u, ~, idx] = unique(strs);
+            cmds = cell(1, numel(u));
+            for k = 1:numel(u)
+                cmds{k} = sprintf('%s %s,%s', stem, u{k}, QDAC.chanList(channels(idx == k)));
+            end
+        end
+
+        function stem = nclStem(generator)
+            % NCLeft? query for a generator; the DC generator needs SWEEP or LIST.
+            g = upper(strtrim(char(generator)));
+            switch g
+                case 'LIST'
+                    stem = 'SOUR:LIST:NCL?';
+                case {'SWE', 'SWEEP'}
+                    stem = 'SOUR:SWE:NCL?';
+                case 'DC'
+                    error('QDAC:badGenerator', 'For the DC generator give ''LIST'' or ''SWEEP''.');
+                otherwise
+                    stem = sprintf('SOUR:%s:NCL?', QDAC.generatorKeyword(g));
+            end
+        end
+
+        function n = connectionCount(key, delta)
+            % Open QDAC connections per address in this MATLAB session.
+            persistent M
+            if isempty(M), M = containers.Map('KeyType', 'char', 'ValueType', 'double'); end
+            if ~isKey(M, key), M(key) = 0; end
+            M(key) = max(0, M(key) + delta);
+            n = M(key);
         end
 
         function r = normalizeRange(r)
@@ -1633,19 +2756,19 @@ classdef QDAC < handle
         end
 
         function g = generatorKeyword(g)
-            g = upper(strtrim(char(g)));
+            g = strtrim(char(g));
             map = {'DC','DC'; 'SIN','SINE'; 'SINE','SINE'; 'SQU','SQU'; 'SQUARE','SQU'; ...
                    'TRI','TRI'; 'TRIANGLE','TRI'; 'AWG','AWG'};
-            k = find(strcmp(map(:,1), g), 1);
+            k = find(strcmpi(map(:,1), g), 1);
             if isempty(k), error('QDAC:badGenerator', 'Generator must be DC, SINE, SQU, TRI or AWG.'); end
             g = map{k, 2};
         end
 
         function m = markerKeyword(m, gen)
-            m = upper(strtrim(char(m)));
+            m = strtrim(char(m));
             map = {'START','STAR'; 'STAR','STAR'; 'END','END'; 'PSTART','PST'; 'PST','PST'; ...
                    'PEND','PEND'; 'SSTART','SST'; 'SST','SST'; 'SEND','SEND'};
-            k = find(strcmp(map(:,1), m), 1);
+            k = find(strcmpi(map(:,1), m), 1);
             if isempty(k), error('QDAC:badMarker', 'Unknown marker "%s".', m); end
             m = map{k, 2};
             if any(strcmp(m, {'SST','SEND'})) && ~strcmp(gen, 'DC')

@@ -1,45 +1,57 @@
 function rampDACVolts(dac, channels, voltages, numSteps, varargin)
-%RAMPVOLTAGE  Ramp DAC channels to a target, whichever DAC object you hand it.
+%RAMPDACVOLTS  Ramp DAC channels to a target, whichever DAC object you hand it.
 %
-%   rampVoltage(dac, channels, voltages)
-%   rampVoltage(dac, channels, voltages, numSteps)
-%   rampVoltage(dac, channels, voltages, numSteps, dwell)        <- positional
-%   rampVoltage(..., 'Dwell', d, 'Wait', tf, 'DwellUnits', u)    <- named
+%   rampDACVolts(dac, channels, voltages)
+%   rampDACVolts(dac, channels, voltages, numSteps)
+%   rampDACVolts(dac, channels, voltages, numSteps, dwell)       <- positional
+%   rampDACVolts(..., 'Dwell', d, 'Wait', tf, 'DwellUnits', u)   <- named
 %
 %   channels  vector of channel numbers
 %   voltages  matching vector of target voltages [V], or a scalar
-%   numSteps  number of intermediate steps (default 100)
-%   dwell     settling time per step, IN SECONDS by default. Optional.
+%   numSteps  number of INCREMENTS (default 100). baselDAC and QDAC use the
+%             same convention: dV = (target - start)/numSteps, levels
+%             start + k*dV for k = 1 ... numSteps; the first increment is
+%             applied at once and the last level is the target.
+%                 0 -> 1 V, numSteps = 2:  0.5, 1.0 V
+%             numSteps = 1 is a single jump to the target.
+%   dwell     time per step, IN SECONDS by default. Optional.
 %
 %   The fifth argument is taken as the dwell if it is numeric, so no name
 %   is needed:
-%       rampVoltage(basel, [1 2], [1 -1], 200, 1e-3);
+%       rampDACVolts(basel, [1 2], [1 -1], 200, 1e-3);
 %
 %   UNITS. Dwell is in SECONDS unless you say otherwise. If your existing
 %   scripts pass microseconds (as sigDACRamp does), either scale them or
 %   pass the units once per call:
-%       rampVoltage(sig, 3, 0.5, 100, 200, 'DwellUnits', 'us');   % 200 us
-%       rampVoltage(sig, 3, 0.5, 100, 200e-6);                    % same
+%       rampDACVolts(sig, 3, 0.5, 100, 200, 'DwellUnits', 'us');  % 200 us
+%       rampDACVolts(sig, 3, 0.5, 100, 200e-6);                   % same
 %   As a guard against silent unit errors, a dwell of 40 s or more given in
 %   seconds is rejected - that is almost always a microsecond value.
 %
 %   The underlying drivers disagree about units; this wrapper converts:
-%     baselDAC  seconds  - extra pause after each multiple-SET write
+%     baselDAC  seconds  - extra wait after each acknowledged multiple-SET
 %     QDAC      seconds  - SOUR:SWE:DWEL, minimum 2e-6 s (rounded to 1 us)
 %     sigDAC    MICROseconds - sigDACRamp(...,dwellUs), 40 to 16383 us
 %
 %   PER-DAC BEHAVIOUR
-%     baselDAC  Software-stepped multiple-SET writes, blocking. Dwell is an
-%               extra pause on top of the round-trip time, so the real step
-%               period is dwell + ~1 ms (Ethernet) or more (RS-232).
-%               Default dwell 1 ms.
+%     baselDAC  Software-stepped multiple-SET writes via baselDACRampVoltage,
+%               always blocking ('Wait' is ignored). Over Ethernet the levels
+%               are sent dwell apart and the DAC's replies are checked after
+%               the last level, so the step period is ~dwell (the DAC takes
+%               at most ~1 kHz single SETs). Over RS-232 each reply is read
+%               before the dwell: period = handshake + dwell. Default dwell 5 ms.
+%               The dwell is waited by delay.m, which must be on the path
+%               (dwell 0 needs no delay.m).
+%               Every channel must be in DAC mode: a channel driven by a
+%               RAMP/STEP generator or an AWG, or in synchronous (SYN) update
+%               mode, is refused with an error.
 %
 %     QDAC      Hardware sweep generator, staircase (STEP) mode, count 1,
-%               via QDACRampVoltage. numSteps = SWE:POIN = number of levels
-%               including start and target (numSteps - 1 increments, >= 2).
-%               Default dwell 1 ms. 'Wait' polls the
-%               instrument until the sweep has ended AND the outputs read
-%               back at the target (also covers a finite slew rate).
+%               via QDACRampVoltage (SWE:POIN = numSteps, SWE:STARt =
+%               start + dV). numSteps = 1 is a plain jump (FIXed mode, honours
+%               a DC slew limit). Default dwell 5 ms. 'Wait' (default true)
+%               polls the instrument until the sweep has ended AND the outputs
+%               read back at the target (also covers a finite slew rate).
 %               Channels in FILTer = DC cannot sweep; QDACRampVoltage steps
 %               those from MATLAB (>= 5 ms per step).
 %               For a true analog ramp rather than a staircase, use
@@ -51,13 +63,15 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
 %               A warning is issued in that case. Dwell must be within
 %               40e-6 to 16383e-6 s (the firmware's own limits).
 %
-%   START POINT differs too:
-%     baselDAC  interpolates from its cached channelVoltages - call
-%               baselDACGetConfig first if the outputs may have moved
+%   START POINT
+%     baselDAC  read from the DAC (ALL M? + ALL V?) by baselDACRampVoltage.
+%               Driver versions before Dec 2026 started from the cached
+%               channelVoltages instead (call baselDACGetConfig first there).
 %     QDAC      queries the present voltage over SCPI (order-safe)
 %     sigDAC    the Arduino interpolates from its own current value
 %
-%   See also SETVOLTS, QDACSMOOTHRAMPVOLTAGE, BASELDACRAMP
+%   See also SETDACVOLTS, BASELDACRAMPVOLTAGE, QDACRAMPVOLTAGE,
+%            QDACSMOOTHRAMPVOLTAGE, BASELDACRAMP
 
     if nargin < 4 || isempty(numSteps)
         numSteps = 100;
@@ -72,21 +86,17 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
     % =================================================================
     if isa(dac, 'baselDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 1e-3; end
+        if isempty(dwellSec), dwellSec = 4e-3; end
         baselDACRampVoltage(dac, channels, voltages, numSteps, dwellSec);
 
     % =================================================================
     elseif isa(dac, 'QDAC')
     % =================================================================
-        if isempty(dwellSec), dwellSec = 1e-3; end
+        if isempty(dwellSec), dwellSec = 4e-3; end
         if dwellSec < QDAC.MIN_DWELL
             error('rampVoltage:qdacDwell', ...
                 ['QDAC sweep dwell must be at least %g s. ' ...
                  'Requested %.3e s.'], QDAC.MIN_DWELL, dwellSec);
-        end
-        if numSteps < 2
-            error('rampVoltage:qdacNumSteps', ...
-                'QDAC ramps need numSteps >= 2 (levels incl. start and target).');
         end
         % Validates against the channel's actual range (+/-2 V or +/-10 V),
         % maps start voltages per channel regardless of channel order, and
@@ -130,7 +140,7 @@ function rampDACVolts(dac, channels, voltages, numSteps, varargin)
         error('rampVoltage:unsupportedDAC', ...
             ['Do not know how to ramp a "%s" object.\n' ...
              'Supported: baselDAC, QDAC, sigDAC. Add a branch to ' ...
-             'rampVoltage.m to extend.'], class(dac));
+             'rampDACVolts.m to extend.'], class(dac));
     end
 end
 
