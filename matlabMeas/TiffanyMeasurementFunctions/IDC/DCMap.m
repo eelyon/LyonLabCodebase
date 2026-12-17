@@ -24,8 +24,7 @@ SenseCPort       = 12;
 DoorCOutPort     = 19;
 
 %% Thin Film
-TfCPort        = 13;
-TfEPort        = 10; %careful, need a line that goes to supplyDAC p20
+TfEPort        = 10; %tie SP20 to control 10
 
 %% Barriers
 BEPort = 1; % bussed to 5
