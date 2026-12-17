@@ -15,7 +15,7 @@ sigDACRampVoltage(controlDAC,[DoorEInPort,TwiddleEPort,SenseEPort,DoorEOutPort],
 sigDACRampVoltage(controlDAC,[TopCPort,STOBiasCPort,StmCPort,STIBiasCPort],[-0.7,0,0,0],numSteps);
 sigDACRampVoltage(controlDAC,[DoorCInPort,TwiddleCPort,SenseCPort,DoorCOutPort],[-1,0,0,-1],numSteps);
 
-sigDACRampVoltage(controlDAC,[TfEPort,TfCPort,BEPort,BCPort],[-1,-1,-1,-1],numSteps);
+sigDACRampVoltage(controlDAC,[TfEPort,TfCPort,BEPort,BCPort,BlockPort],[-1,-1,-1,-1,-1],numSteps);
 
 % compensateParasitics(SR830Twiddle,Ag2Nat,Ag2Nat,-180,180,10,0.2,0.3,0.010,0)    % HEMT1
 compensateParasitics(SR830Twiddle,Awg2Ch,Awg2Ch,-180,180,10,0.2,0.4,0.010,0)      % HEMT1
@@ -238,7 +238,7 @@ sigDACRampVoltage(controlDAC,[TopCPort,STOBiasCPort,StmCPort,STIBiasCPort],[-2,-
 sigDACRampVoltage(controlDAC,[DoorCInPort,TwiddleCPort,SenseCPort,DoorCOutPort],[-2,-2,-2,-2],numSteps);
 
 sigDACRampVoltage(controlDAC,[TfCPort,TfEPort,BEPort,BCPort],[-2,-2,-2,-2],numSteps);
-sigDACRampVoltage(supplyDAC,TfEPort,-2,numSteps);
+% sigDACRampVoltage(supplyDAC,TfEPort,-2,numSteps);
 
 setVal(controlDAC,BlockPort,-2);
 

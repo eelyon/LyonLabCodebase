@@ -3,12 +3,12 @@ mfli_id = 'dev32021';
 % doorDevice = Awg2ch_2;
 % mfli_id = 'dev32061';
 
-startPhase = -26.9;
-stopPhase = -26.7;
-deltaPhase = 0.01;
-startAmp = 0.2728;
-stopAmp = 0.2732;
-deltaAmp = 0.00001;
+startPhase = 31;
+stopPhase = 33;
+deltaPhase = 0.1;
+startAmp = 0.27;
+stopAmp = 0.28;
+deltaAmp = 0.001;
 
 % fprintf(doorDevice.client, ['OUTP', num2str(1), ' ON'])
 % fprintf(doorDevice.client, ['OUTP', num2str(2), ' ON'])
