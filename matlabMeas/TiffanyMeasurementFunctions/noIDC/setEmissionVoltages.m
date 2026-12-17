@@ -52,16 +52,20 @@ sigDACRampVoltage(supplyDAC,TfEPort,-2,numSteps);
 sigDACRampVoltage(controlDAC,[TopEPort,STOBiasEPort,StmEPort,STIBiasEPort],[-0.7,0,0,0],numSteps);
 sigDACRampVoltage(controlDAC,[DoorEInPort,TwiddleEPort,SenseEPort,DoorEOutPort],[-1,-1,-1,-1],numSteps);
 
-sigDACRampVoltage(controlDAC,[TopCPort,STOBiasCPort,StmCPort,STIBiasCPort],[1.8,2.5,2.5,2.5],numSteps);
-sigDACRampVoltage(controlDAC,[DoorCInPort,TwiddleCPort,SenseCPort,DoorCOutPort],[0,0,0,0],numSteps);
+sigDACRampVoltage(controlDAC,[TopCPort,STOBiasCPort,StmCPort,STIBiasCPort],[2.8,3.5,3.5,3.5],numSteps);
+sigDACRampVoltage(controlDAC,[DoorCInPort,TwiddleCPort,SenseCPort,DoorCOutPort],[1,1,1,1],numSteps);
 
 sigDACRampVoltage(controlDAC,[TfEPort,TfCPort,BEPort,BCPort],[-3,-3,-3,-3],numSteps);
 sigDACRampVoltage(controlDAC,BlockPort,-3,numSteps);
 
 
 % Transfer
-sigDACRampVoltage(controlDAC,[DoorCInPort,TwiddleCPort,SenseCPort,DoorCOutPort],[1.5,2.5,2.5,1.5],numSteps);
-swsigDACRampVoltage(controlDAC,BlockPort,-3,numSteps);
+sigDACRampVoltage(controlDAC,[TfEPort,TfCPort,BEPort,BCPort],[0.5,2,0.4,1.9],numSteps);
+sigDACRampVoltage(controlDAC,BlockPort,-3,numSteps);
+
+
+
+
 %% Sweeps
 
 % check sommer tanner for electrons

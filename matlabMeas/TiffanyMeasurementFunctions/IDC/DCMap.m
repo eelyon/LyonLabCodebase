@@ -25,7 +25,7 @@ DoorCOutPort     = 19;
 
 %% Thin Film
 TfCPort        = 13;
-TfEPort        = 10; %careful, supplyDAC
+TfEPort        = 10; %careful, need a line that goes to supplyDAC p20
 
 %% Barriers
 BEPort = 1; % bussed to 5

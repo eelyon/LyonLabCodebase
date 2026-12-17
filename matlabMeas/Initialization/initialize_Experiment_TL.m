@@ -7,7 +7,7 @@ sigDACPortControl = 'COM8';
 sigDACPortSupply  = 'COM4';
 
 % SR830s
-% VmeasTop_Address    = '172.29.117.106';    
+VmeasTop_Address    = '172.29.117.102';    
 VmeasBottom_Address = '172.29.117.103';
 
 % Agilent DMM
@@ -32,8 +32,9 @@ controlDAC = sigDAC(sigDACPortControl,24,'controlDAC');
 supplyDAC  = sigDAC(sigDACPortSupply,24,'supplyDAC');
 controlDACGUI = sigDACGUI_controlTL;
 supplyDACGUI  = sigDACGUI_supplyTL;
+controlDACGUI_arranged = sigDACGUI_controlTL_arranged;
 
-% SR830Twiddle  = SR830(port,VmeasTop_Address);
+SR830Top     = SR830(port,VmeasTop_Address);
 SR830Twiddle = SR830(1234,VmeasBottom_Address);
 
 Awg2Ch = Agilent33622A(1234,houckAWG_Address,1); % two-channel AWG
