@@ -191,7 +191,7 @@ classdef Agilent33622A
             writeline(Agilent33622A.client, "SOUR" + num2str(CHAN) + ":BURS:NCYC " + num2str(round(NCYCLES)));
         end
 
-        function [] = set33622ABurstStateOn(Agilent33622A,onOrOff)
+        function [] = set33622ABurstStateOn(Agilent33622A,channel,onOrOff)
             if onOrOff
                 command = ['SOUR',num2str(channel),':BURS:STAT ON'];
             else
@@ -338,8 +338,8 @@ classdef Agilent33622A
                 highVoltage = volts(1);
             else
             end
-            set33622AVoltageLow(Agilent33622A,channel,lowVoltage);
-            set33622AVoltageHigh(Agilent33622A,channel,highVoltage);
+            set33622AVlow(Agilent33622A,channel,lowVoltage);
+            set33622AVhigh(Agilent33622A,channel,highVoltage);
         end
 
         %% QUERYING %%

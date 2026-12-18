@@ -4,26 +4,30 @@
 AwgDevice = AwgDoor;
 
 % initialize
-set33622AFunctionType(AwgDevice,1,'PULS');
-set33622AFunctionType(AwgDevice,2,'PULS');
-set33622AOutput(AwgDevice,1,1);
-set33622AOutput(AwgDevice,2,1);
-
-set33622ATriggerSource(AwgDevice,1,'BUS')
-set33622ATriggerSource(AwgDevice,2,'BUS')
+for i = 1:1:2
+    set33622AFunctionType(AwgDevice,i,'PULS');
+    set33622AOutputLoad(AwgDevice,i,'INF');   
+    set33622ATriggerSource(AwgDevice,i,'BUS');
+    set33622ABurstStateOn(AwgDevice,i,1);
+    set33622ABurstNCycles(AwgDevice,i,1);
+    set33622ABurstMode(AwgDevice,i,'TRIG');
+end
 
 % set door voltage parameters
 set33622ADoorVoltageLowAndHigh(AwgDevice,1,-1,0)
-set33622ADoorVoltageLowAndHigh(AwgDevice,2,-2.5,-1.5)
+set33622ADoorVoltageLowAndHigh(AwgDevice,2,2.5,3.5)
 
 % set pulse width
 Tau1 = 100e-6;
 Tau2 = 75e-6;
-set33622APulseWidth(AwgDevice, 1,Tau1);
-set33622APulseWidth(AwgDevice, 2,Tau2);
+set33622APulseWidth(AwgDevice, 1, Tau1);
+set33622APulseWidth(AwgDevice, 2, Tau2);
 
 % send trigger
-send33622ATriggerBus(AwgDevice)
+set33622AOutput(AwgDevice,1,1);
+set33622AOutput(AwgDevice,2,1);
+
+send33622ATriggerBUS(AwgDevice)
 
 % %% thin film door pulse
 % % set door voltage parameters

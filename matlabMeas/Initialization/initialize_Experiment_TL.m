@@ -22,7 +22,7 @@ deLeonAWG_Address = '172.29.117.24';
 % AWGComp_Address = '172.29.117.17';
 
 % Black Keysight Door AWG
-door_Address = '172.29.117.57';
+door_Address = '172.29.117.67';
 
 % Oscilloscope
 oscope_Address = 'USB0::0x0699::0x03A5::C011465::0';
